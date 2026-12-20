@@ -296,7 +296,6 @@ internal static class Tests
         int accountFailures = AccountTests.Run();
         int settingsFailures = SettingsTests.Run();
         int resourceFailures = ResourcePackTests.Run();
-        int applyFailures = IncrementalApplyTests.Run();
-        return _failed == 0 && gachaFailures == 0 && accountFailures == 0 && settingsFailures == 0 && resourceFailures == 0 && applyFailures == 0 ? 0 : 1;
+        return _failed == 0 && gachaFailures == 0 && accountFailures == 0 && settingsFailures == 0 && resourceFailures == 0 ? 0 : 1;
     }
 }

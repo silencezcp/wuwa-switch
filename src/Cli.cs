@@ -66,7 +66,7 @@ namespace WuWaSwitch
                 Console.Error.WriteLine("用法: WuWaCli status | switch cn|global | migrate [--initial cn|global] | repair | restore | launch cn|global");
                 Console.Error.WriteLine("      WuWaCli gacha status | scan | sync-link <url> | import <json> | export <uid|all> <path>");
                 Console.Error.WriteLine("      WuWaCli account [--cached]");
-                Console.Error.WriteLine("      WuWaCli resources status|verify|plan|download|predownload|apply [--region cn|global] [--tier uhd|hd|sd] [--force-md5] [--dry-run] [--allow-untested] [--cache-root <目录>] [--from-version <版本>] [--packs common,uhd] [--allow-unopened]");
+                Console.Error.WriteLine("      WuWaCli resources status|verify|plan|download [--region cn|global] [--tier uhd|hd|sd] [--force-md5] [--dry-run] [--allow-untested]");
                 return 64;
             }
             catch (SwitchException ex)
@@ -169,19 +169,11 @@ namespace WuWaSwitch
             bool forceMd5 = false;
             bool dryRun = false;
             bool allowUntested = false;
-            string cacheRoot = null;
-            string fromVersion = null;
-            string packsArg = null;
-            bool allowUnopened = false;
             for (int i = 2; i < args.Length; i++)
             {
                 string a = args[i];
                 if (a.Equals("--tier", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) tier = args[++i];
                 else if (a.Equals("--region", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) regionKey = args[++i];
-                else if (a.Equals("--cache-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) cacheRoot = args[++i];
-                else if (a.Equals("--from-version", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) fromVersion = args[++i];
-                else if (a.Equals("--packs", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) packsArg = args[++i];
-                else if (a.Equals("--allow-unopened", StringComparison.OrdinalIgnoreCase)) allowUnopened = true;
                 else if (a.Equals("--force-md5", StringComparison.OrdinalIgnoreCase)) forceMd5 = true;
                 else if (a.Equals("--dry-run", StringComparison.OrdinalIgnoreCase)) dryRun = true;
                 else if (a.Equals("--allow-untested", StringComparison.OrdinalIgnoreCase)) allowUntested = true;
@@ -207,7 +199,6 @@ namespace WuWaSwitch
                 Console.WriteLine("  index: " + channel.ConfigUrl);
                 Console.WriteLine("  CDN: " + index.CdnUrl);
                 Console.WriteLine("  官方档位: " + String.Join(", ", index.Bundles.ToArray()));
-                Console.WriteLine("  预下载开关: " + index.PredownloadSwitch + "；当前预下载: " + (index.HasPredownload ? "已开放" : "未开放"));
                 ResourceScanInfo scan = ResourceTierScanner.Scan(clientDir);
                 foreach (string t in new string[] { "UHD", "HD", "SD" })
                 {
@@ -247,147 +238,14 @@ namespace WuWaSwitch
                 foreach (string error in result.Errors) Console.WriteLine("  失败: " + error);
                 return result.Failed == 0 ? 0 : 3;
             }
-            if (sub == "predownload")
-            {
-                if (String.IsNullOrEmpty(tier)) tier = "uhd";
-                List<string> packNames;
-                if (!String.IsNullOrEmpty(packsArg))
-                    packNames = packsArg.Split(',').Select(x => x.Trim().ToLowerInvariant())
-                        .Where(x => x.Length > 0).Distinct().ToList();
-                else packNames = new List<string> { ResourcePackPlanner.NormalizeTier(tier) };
-                int exit = 0;
-                foreach (string packName in packNames)
-                {
-                    // Default: the official launcher's own <game>/launcherDownload/<pack>/<version>.
-                    // --cache-root <dir> switches back to an isolated cache.
-                    ResourcePlan plan = ResourcePackPlanner.BuildPredownloadPack(index, region, packName,
-                        clientDir, cacheRoot, fromVersion, null);
-                    PrintPlan(plan);
-                    string planPath = System.IO.Path.Combine(plan.RootDir, "wuwa-switch-plan.json");
-                    ResourcePackDownloader.WritePlanFile(plan, planPath);
-                    Console.WriteLine("计划已保存: " + planPath);
-                    if (plan.Items.Count == 0) { Console.WriteLine("预下载目录已完整：" + plan.RootDir); continue; }
-                    ResourceDownloadResult result = ResourcePackDownloader.Execute(plan, dryRun, System.Console.WriteLine);
-                    Console.WriteLine("预下载完成 [" + packName + "]：成功 " + result.Downloaded + "，跳过 " + result.Skipped +
-                        "，失败 " + result.Failed + "，目录 " + plan.RootDir + "。只写预下载目录，不改动当前游戏文件。");
-                    foreach (string error in result.Errors) Console.WriteLine("  失败: " + error);
-                    if (result.Failed > 0) exit = 3;
-                }
-                if (packNames.Count == 1)
-                    Console.WriteLine("提示：完整更新需要 common 分包，可用 --packs common," + packNames[0] + " 一次备齐；备齐后用 resources apply 应用。");
-                return exit;
-            }
-            if (sub == "apply")
-            {
-                return RunApply(manager, index, region, clientDir, tier, cacheRoot, fromVersion, packsArg,
-                    allowUnopened, dryRun, forceMd5);
-            }
             Console.Error.WriteLine("未知资源子命令: " + sub);
             return 64;
-        }
-
-        private static int RunApply(Manager manager, OfficialIndex index, Region region, string clientDir,
-            string tier, string cacheRoot, string fromVersion, string packsArg, bool allowUnopened,
-            bool dryRun, bool forceMd5)
-        {
-            tier = ResourcePackPlanner.NormalizeTier(String.IsNullOrEmpty(tier) ? "uhd" : tier);
-            List<string> packs;
-            if (!String.IsNullOrEmpty(packsArg))
-            {
-                packs = packsArg.Split(',').Select(x => x.Trim().ToLowerInvariant())
-                    .Where(x => x.Length > 0).Distinct().ToList();
-            }
-            else packs = IncrementalApplyPlanner.BundlePacks(clientDir, tier);
-            if (packs.Count == 0) { Console.Error.WriteLine("没有需要应用的分包。"); return 64; }
-
-            string from = fromVersion;
-            if (String.IsNullOrEmpty(from)) from = ResourcePackPlanner.LocalBundleVersion(clientDir, tier);
-            if (String.IsNullOrEmpty(from))
-            {
-                PackInfo tierPack;
-                if (index.PredownloadPacks.TryGetValue(tier, out tierPack))
-                    from = ResourcePackPlanner.InferPatchSourceVersion(clientDir, tier, tierPack);
-            }
-            if (String.IsNullOrEmpty(from))
-            {
-                Console.Error.WriteLine("无法确定增量起点版本，请用 --from-version <版本> 显式指定。");
-                return 64;
-            }
-
-            // Guard: applying 4.0 resources while the official channel still serves 3.8
-            // would produce a client that cannot log in. Wait for the maintenance to end.
-            foreach (string pack in packs)
-            {
-                PackInfo pre;
-                if (!index.PredownloadPacks.TryGetValue(pack, out pre))
-                {
-                    Console.Error.WriteLine("官方预下载配置中没有 " + pack + " 分包。");
-                    return 64;
-                }
-                PackInfo live = index.Pack(pack);
-                bool open = live != null && String.Equals(live.Version, pre.Version, StringComparison.OrdinalIgnoreCase);
-                if (!open && !allowUnopened)
-                {
-                    Console.Error.WriteLine("官方正式版本仍是 " + (live == null ? "未知" : live.Version) + "，" +
-                        pre.Version + " 尚未开放；请在维护结束后再执行 apply，或用 --allow-unopened 强制演练。");
-                    return 4;
-                }
-            }
-
-            if (!dryRun)
-            {
-                ManagerStatus status = manager.Inspect(false);
-                int running = status.GameProcesses.Count + status.LauncherProcesses.Count + status.UpdaterProcesses.Count;
-                if (running > 0)
-                {
-                    Console.Error.WriteLine("检测到游戏/官方启动器仍在运行（" + running + " 个进程），请先完全退出后再应用增量更新。");
-                    return 5;
-                }
-            }
-            string hpatchz = IncrementalApplyPlanner.FindHpatchz(manager.Options.LauncherDir(region));
-            Console.WriteLine("[" + Regions.DisplayName(region) + "] 应用增量更新 " + from + " → " +
-                index.PredownloadPacks[packs[0]].Version + "；分包 " + String.Join(", ", packs.ToArray()));
-            Console.WriteLine("  补丁器: " + (String.IsNullOrEmpty(hpatchz) ? "未找到官方 hpatchz.exe（差分组回退完整下载）" : hpatchz));
-            int exit = 0;
-            foreach (string pack in packs)
-            {
-                ApplyPackPlan plan;
-                try { plan = IncrementalApplyPlanner.BuildPack(index, region, pack, clientDir, cacheRoot, from, hpatchz, null); }
-                catch (Exception ex) { Console.Error.WriteLine("  " + pack + " 计划失败：" + ex.Message); return 3; }
-                PrintApplyPlan(plan, forceMd5);
-                if (!dryRun && plan.Missing.Count > 0)
-                {
-                    Console.Error.WriteLine("  预下载缓存未就绪，请先执行：resources predownload --packs " +
-                        String.Join(",", packs.ToArray()) + " --tier " + tier + "。");
-                    return 3;
-                }
-                ApplyPackResult result = IncrementalApplier.Apply(plan, dryRun, System.Console.WriteLine);
-                Console.WriteLine("  " + pack + " 应用" + (dryRun ? "演练" : "完成") + "：迁移 " + result.Migrated +
-                    "，回退下载 " + result.FallbackFiles + "，删除 " + result.Deleted + "，失败 " + result.Failed);
-                foreach (string error in result.Errors.Take(10)) Console.WriteLine("    失败: " + error);
-                if (result.Failed > 0) exit = 3;
-            }
-            if (!dryRun) Console.WriteLine("应用结束。官方启动器仍可正常执行后续校验；若出现版本错配请用官方启动器修复。");
-            return exit;
-        }
-
-        private static void PrintApplyPlan(ApplyPackPlan plan, bool forceMd5)
-        {
-            Console.WriteLine("  [" + plan.Name + "] " + plan.FromVersion + " → " + plan.Version +
-                "；官方正式版本" + (plan.OfficialOpen ? "已开放" : "未开放") +
-                "；清单 " + plan.Manifest.Resources.Count + " 项 / " + ResourcePackDownloader.FormatBytes(plan.Manifest.TotalBytes));
-            Console.WriteLine("    完整文件 " + plan.FullFiles.Count + "，差分组 " + plan.Groups.Count +
-                "，待删旧文件 " + plan.Manifest.DeleteFiles.Count + "，缓存 " + plan.CacheDir);
-            Console.WriteLine("    缓存校验" + (forceMd5 ? "（含 MD5）" : "") + "：" +
-                (plan.Missing.Count == 0 ? "全部就绪" : plan.Missing.Count + " 项未就绪"));
-            foreach (string missing in plan.Missing.Take(6)) Console.WriteLine("      " + missing);
-            if (!String.IsNullOrEmpty(plan.Warning)) Console.WriteLine("    注意: " + plan.Warning);
         }
 
         private static void PrintPlan(ResourcePlan plan)
         {
             Console.WriteLine("[" + Regions.DisplayName(plan.Region) + " / " + plan.Tier.ToUpperInvariant() + "] " +
-                (plan.IsPredownload ? "预下载 " + plan.FromVersion + " → " + plan.Version : "资源包 " + plan.Version));
+                "资源包 " + plan.Version);
             Console.WriteLine("  CDN: " + plan.CdnUrl);
             Console.WriteLine("  目标目录: " + plan.RootDir);
             Console.WriteLine("  清单文件 " + plan.FileCount + " 项，已符合 " + plan.Existing + "，缺失 " + plan.Missing +
