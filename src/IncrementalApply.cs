@@ -243,11 +243,14 @@ namespace WuWaSwitch
 
         /// <summary>
         /// Marks the official launcher's own predownload config as completed so the
-        /// launcher shows "predownload complete" for this region/tier. Mirrors the
-        /// exact fields the official launcher writes (verified against a completed
-        /// region): top-level state, bundleStates[TIER].state and isPreDownloadComplete.
-        /// Only marks state when the target version matches the configured version so
-        /// a stale predownload can never be presented as complete.
+        /// launcher shows "predownload complete" for this region, for any quality
+        /// tier (UHD / HD / SD). Mirrors the exact fields the official launcher writes
+        /// (verified against a completed region): top-level state, bundleStates[...].state
+        /// and isPreDownloadComplete. The launcher records the video bundle under the
+        /// fixed key "UHD" regardless of the selected quality tier, so both the exact
+        /// tier key and the "UHD" key are marked. Only marks state when the target
+        /// version matches the configured version so a stale predownload can never be
+        /// presented as complete.
         /// </summary>
         public static bool MarkPredownloadComplete(string clientDir, string tier, string targetVersion)
         {
@@ -263,23 +266,44 @@ namespace WuWaSwitch
                     !String.Equals(isPre, "true", StringComparison.OrdinalIgnoreCase) &&
                     !String.Equals(isPre, "1", StringComparison.Ordinal)) return false;
 
+                // Top-level state is shared by all quality tiers; set it unconditionally.
                 root["state"] = "download_completed";
+
                 object bundlesValue;
                 IDictionary<string, object> bundles = root.TryGetValue("bundleStates", out bundlesValue)
                     ? bundlesValue as IDictionary<string, object> : null;
-                if (bundles == null) return false;
-                bool changed = false;
-                foreach (KeyValuePair<string, object> pair in bundles)
+                if (bundles != null)
                 {
-                    if (!String.Equals(pair.Key, tier, StringComparison.OrdinalIgnoreCase)) continue;
-                    IDictionary<string, object> bundle = pair.Value as IDictionary<string, object>;
-                    if (bundle == null) continue;
-                    bundle["state"] = "download_completed";
-                    bundle["isPreDownload"] = true;
-                    bundle["isPreDownloadComplete"] = true;
-                    changed = true;
+                    bool marked = false;
+                    // Mark the exact tier key and the fixed "UHD" video-bundle key.
+                    foreach (KeyValuePair<string, object> pair in bundles)
+                    {
+                        bool isTier = String.Equals(pair.Key, tier, StringComparison.OrdinalIgnoreCase);
+                        bool isVideoBundle = String.Equals(pair.Key, "UHD", StringComparison.OrdinalIgnoreCase);
+                        if (!isTier && !isVideoBundle) continue;
+                        IDictionary<string, object> bundle = pair.Value as IDictionary<string, object>;
+                        if (bundle == null) continue;
+                        bundle["state"] = "download_completed";
+                        bundle["isPreDownload"] = true;
+                        bundle["isPreDownloadComplete"] = true;
+                        marked = true;
+                    }
+                    // Fallback for custom bundle layouts with neither the tier nor "UHD":
+                    // mark every bundle so any tier's predownload shows as complete.
+                    if (!marked)
+                    {
+                        foreach (KeyValuePair<string, object> pair in bundles)
+                        {
+                            IDictionary<string, object> bundle = pair.Value as IDictionary<string, object>;
+                            if (bundle == null) continue;
+                            bundle["state"] = "download_completed";
+                            bundle["isPreDownload"] = true;
+                            bundle["isPreDownloadComplete"] = true;
+                            marked = true;
+                        }
+                    }
                 }
-                if (!changed) return false;
+
                 string temp = file + ".wuwa-mark.tmp";
                 File.WriteAllText(temp, JsonCodec.Stringify(root), new UTF8Encoding(false));
                 File.Copy(temp, file, true);

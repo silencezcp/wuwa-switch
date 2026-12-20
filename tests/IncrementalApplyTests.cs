@@ -211,32 +211,65 @@ internal static class IncrementalApplyTests
         string ld = Path.Combine(game, "launcherDownload");
         Directory.CreateDirectory(ld);
         string cfg = Path.Combine(ld, "launcherDownloadConfig.json");
+        // Official config records a single fixed "UHD" video bundle regardless of the
+        // selected quality tier (UHD/HD/SD). This is the exact real-world shape.
         string initial = Json(Dict(
             "version", "4.0.0", "state", "", "isPreDownload", true, "appId", "10003",
             "cacheDirName", "e1a02a10", "reUseCacheDirName", null,
             "packStates", Dict("common", Dict("version", "4.0.0")),
             "bundleStates", Dict("UHD", Dict("state", "", "isPreDownload", true, "isPreDownloadComplete", false))));
-        System.IO.File.WriteAllText(cfg, initial, new UTF8Encoding(false));
 
-        Assert(IncrementalApplyPlanner.MarkPredownloadComplete(game, "uhd", "4.0.0"),
-            "mark predownload complete succeeds for matching version");
-        string after = System.IO.File.ReadAllText(cfg);
-        Assert(after.Contains("\"state\":\"download_completed\""), "official top-level state set to download_completed");
-        Assert(after.Contains("\"isPreDownloadComplete\":true"), "official bundle isPreDownloadComplete set true");
-        Assert(after.Contains("\"appId\":\"10003\"") && after.Contains("\"cacheDirName\":\"e1a02a10\""),
-            "other official config fields preserved");
+        // Every quality tier must mark completion even though only the UHD key exists.
+        foreach (string tier in new string[] { "uhd", "hd", "sd" })
+        {
+            System.IO.File.WriteAllText(cfg, initial, new UTF8Encoding(false));
+            Assert(IncrementalApplyPlanner.MarkPredownloadComplete(game, tier, "4.0.0"),
+                "mark predownload complete succeeds for tier " + tier);
+            string after = System.IO.File.ReadAllText(cfg);
+            Assert(after.Contains("\"state\":\"download_completed\""),
+                "tier " + tier + " sets top-level state to download_completed");
+            Assert(after.Contains("\"isPreDownloadComplete\":true"),
+                "tier " + tier + " sets official UHD bundle isPreDownloadComplete true");
+            Assert(after.Contains("\"appId\":\"10003\"") && after.Contains("\"cacheDirName\":\"e1a02a10\""),
+                "tier " + tier + " preserves other official config fields");
+        }
 
         Assert(IncrementalApplyPlanner.MarkPredownloadComplete(game, "uhd", "4.0.0"),
             "mark predownload complete is idempotent");
 
+        // When the config does carry an exact tier key, that key is marked too.
+        string multi = Json(Dict("version", "4.0.0", "isPreDownload", true,
+            "bundleStates", Dict(
+                "UHD", Dict("state", "", "isPreDownloadComplete", false),
+                "HD", Dict("state", "", "isPreDownloadComplete", false))));
+        System.IO.File.WriteAllText(cfg, multi, new UTF8Encoding(false));
+        Assert(IncrementalApplyPlanner.MarkPredownloadComplete(game, "hd", "4.0.0"),
+            "exact tier key is found when present");
+        string multiAfter = System.IO.File.ReadAllText(cfg);
+        int done = 0, idx = 0;
+        while ((idx = multiAfter.IndexOf("\"state\":\"download_completed\"", idx, StringComparison.Ordinal)) >= 0)
+        {
+            done++; idx += 10;
+        }
+        Assert(done >= 3, "both exact HD key and fixed UHD key are marked completed");
+
+        // Custom bundle layout with neither tier nor UHD key falls back to marking all.
+        string custom = Json(Dict("version", "4.0.0", "isPreDownload", true,
+            "bundleStates", Dict("CUSTOM", Dict("state", "", "isPreDownloadComplete", false))));
+        System.IO.File.WriteAllText(cfg, custom, new UTF8Encoding(false));
+        Assert(IncrementalApplyPlanner.MarkPredownloadComplete(game, "sd", "4.0.0"),
+            "custom bundle layout marks all bundles as fallback");
+        Assert(System.IO.File.ReadAllText(cfg).Contains("\"isPreDownloadComplete\":true"),
+            "fallback marks the custom bundle complete");
+
         string stale = Json(Dict("version", "3.8.0", "isPreDownload", true,
             "bundleStates", Dict("UHD", Dict("state", ""))));
         System.IO.File.WriteAllText(cfg, stale, new UTF8Encoding(false));
-        Assert(!IncrementalApplyPlanner.MarkPredownloadComplete(game, "uhd", "4.0.0"),
+        Assert(!IncrementalApplyPlanner.MarkPredownloadComplete(game, "sd", "4.0.0"),
             "stale version is never marked complete");
         Assert(System.IO.File.ReadAllText(cfg) == stale, "stale config left byte-identical");
 
-        Assert(!IncrementalApplyPlanner.MarkPredownloadComplete(Path.Combine(root, "missing"), "uhd", "4.0.0"),
+        Assert(!IncrementalApplyPlanner.MarkPredownloadComplete(Path.Combine(root, "missing"), "hd", "4.0.0"),
             "missing config returns false without throwing");
     }
 
