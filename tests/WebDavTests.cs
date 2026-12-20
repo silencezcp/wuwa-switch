@@ -270,6 +270,30 @@ internal static class WebDavTests
         finally { Cleanup(dirA); Cleanup(dirB); }
     }
 
+    private static void TestAutoSyncDecision()
+    {
+        Console.WriteLine("WebDAV auto-sync trigger decision");
+        WebDavSettings s = Settings();
+        s.AutoSync = true;
+        Assert(s.ShouldAutoSync(3), "auto-sync fires when enabled, configured, with new records");
+        Assert(!s.ShouldAutoSync(0), "auto-sync does not fire when no new records were pulled");
+        Assert(!s.ShouldAutoSync(-1), "auto-sync does not fire for negative record count");
+
+        WebDavSettings disabled = Settings();
+        disabled.AutoSync = false;
+        Assert(!disabled.ShouldAutoSync(3), "auto-sync does not fire when disabled");
+
+        WebDavSettings incomplete = Settings();
+        incomplete.AutoSync = true;
+        incomplete.Password = "";
+        Assert(!incomplete.ShouldAutoSync(3), "auto-sync does not fire without complete credentials");
+
+        // Clone must carry AutoSync so the settings snapshot keeps the flag.
+        WebDavSettings original = Settings();
+        original.AutoSync = true;
+        Assert(original.Clone().AutoSync, "settings clone preserves autoSync flag");
+    }
+
     private static void TestErrorHandling()
     {
         Console.WriteLine("WebDAV error handling and guards");
@@ -307,6 +331,7 @@ internal static class WebDavTests
             TestConnectionAndDirectories();
             TestJianguoyunRootNotCreated();
             TestSyncRoundTripAndIdempotence();
+            TestAutoSyncDecision();
             TestErrorHandling();
         }
         catch (Exception ex)

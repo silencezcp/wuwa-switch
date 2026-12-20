@@ -27,6 +27,15 @@ namespace WuWaSwitch
             get { return !String.IsNullOrWhiteSpace(Url) && !String.IsNullOrWhiteSpace(Username) && !String.IsNullOrWhiteSpace(Password); }
         }
 
+        /// <summary>
+        /// Whether a local gacha update should be pushed to WebDAV automatically:
+        /// the feature is enabled, credentials are complete, and new records exist.
+        /// </summary>
+        public bool ShouldAutoSync(int newRecords)
+        {
+            return AutoSync && IsConfigured && newRecords > 0;
+        }
+
         public WebDavSettings Clone()
         {
             WebDavSettings s = new WebDavSettings();

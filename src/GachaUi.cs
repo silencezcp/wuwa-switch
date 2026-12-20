@@ -693,6 +693,63 @@ namespace WuWaSwitch
                 "\n官方本次返回：" + result.Received + " 条\n新增：" + result.Added + " 条\n档案现有：" + result.Total + " 条" +
                 (result.Partial ? "\n\n部分卡池未成功（已保留成功获取的数据）：\n" + String.Join("\n", result.Warnings.Take(4).ToArray()) : "\n\n全部 13 个卡池请求成功，已更新完整同步时间。");
             ModernMessageBox.Show(this, text, "抽卡同步完成", MessageBoxButtons.OK, result.Partial ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+            TryAutoSyncWebDav(result.Added);
+        }
+
+        /// <summary>
+        /// When the user enabled auto-sync in the WebDAV panel, push the freshly
+        /// updated archive to the cloud in the background. Runs on a worker thread
+        /// and only touches UI via BeginInvoke; failures never disturb the local
+        /// sync result the user just saw.
+        /// </summary>
+        private void TryAutoSyncWebDav(int newRecords)
+        {
+            WebDavSettings settings;
+            try { settings = WebDavSettingsStore.Load(_service.Store.RootDir); }
+            catch { return; }
+            if (settings == null || !settings.ShouldAutoSync(newRecords)) return;
+
+            Thread worker = new Thread(delegate()
+            {
+                WebDavSyncResult syncResult;
+                try
+                {
+                    WebDavGachaSync sync = new WebDavGachaSync(settings, new HttpWebDavTransport(), _service, null, 0);
+                    syncResult = sync.Sync();
+                    if (syncResult.Success)
+                    {
+                        WebDavSettings latest = WebDavSettingsStore.Load(_service.Store.RootDir);
+                        latest.LastSyncAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz", System.Globalization.CultureInfo.InvariantCulture);
+                        WebDavSettingsStore.Save(_service.Store.RootDir, latest);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    syncResult = new WebDavSyncResult();
+                    syncResult.Message = ex.Message;
+                }
+                if (IsDisposed) return;
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (syncResult.Success)
+                        {
+                            _statusError = false;
+                            _statusMessage = "已自动同步到 WebDAV（" + syncResult.AccountsPushed + " 个账号）。";
+                        }
+                        else
+                        {
+                            _statusError = true;
+                            _statusMessage = "自动同步 WebDAV 失败：" + syncResult.Message;
+                        }
+                        Invalidate();
+                    }));
+                }
+                catch { }
+            });
+            worker.IsBackground = true;
+            worker.Start();
         }
 
         private void OnSyncFailed(Exception ex)
