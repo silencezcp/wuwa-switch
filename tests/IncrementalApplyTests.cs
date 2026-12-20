@@ -205,6 +205,41 @@ internal static class IncrementalApplyTests
             "local cache apply registers the new bundle version");
     }
 
+    private static void TestMarkPredownloadComplete(string root)
+    {
+        string game = Path.Combine(root, "mark-" + Guid.NewGuid().ToString("N"));
+        string ld = Path.Combine(game, "launcherDownload");
+        Directory.CreateDirectory(ld);
+        string cfg = Path.Combine(ld, "launcherDownloadConfig.json");
+        string initial = Json(Dict(
+            "version", "4.0.0", "state", "", "isPreDownload", true, "appId", "10003",
+            "cacheDirName", "e1a02a10", "reUseCacheDirName", null,
+            "packStates", Dict("common", Dict("version", "4.0.0")),
+            "bundleStates", Dict("UHD", Dict("state", "", "isPreDownload", true, "isPreDownloadComplete", false))));
+        System.IO.File.WriteAllText(cfg, initial, new UTF8Encoding(false));
+
+        Assert(IncrementalApplyPlanner.MarkPredownloadComplete(game, "uhd", "4.0.0"),
+            "mark predownload complete succeeds for matching version");
+        string after = System.IO.File.ReadAllText(cfg);
+        Assert(after.Contains("\"state\":\"download_completed\""), "official top-level state set to download_completed");
+        Assert(after.Contains("\"isPreDownloadComplete\":true"), "official bundle isPreDownloadComplete set true");
+        Assert(after.Contains("\"appId\":\"10003\"") && after.Contains("\"cacheDirName\":\"e1a02a10\""),
+            "other official config fields preserved");
+
+        Assert(IncrementalApplyPlanner.MarkPredownloadComplete(game, "uhd", "4.0.0"),
+            "mark predownload complete is idempotent");
+
+        string stale = Json(Dict("version", "3.8.0", "isPreDownload", true,
+            "bundleStates", Dict("UHD", Dict("state", ""))));
+        System.IO.File.WriteAllText(cfg, stale, new UTF8Encoding(false));
+        Assert(!IncrementalApplyPlanner.MarkPredownloadComplete(game, "uhd", "4.0.0"),
+            "stale version is never marked complete");
+        Assert(System.IO.File.ReadAllText(cfg) == stale, "stale config left byte-identical");
+
+        Assert(!IncrementalApplyPlanner.MarkPredownloadComplete(Path.Combine(root, "missing"), "uhd", "4.0.0"),
+            "missing config returns false without throwing");
+    }
+
     public static int Run()
     {
         Console.WriteLine();
@@ -217,6 +252,7 @@ internal static class IncrementalApplyTests
             TestPlanner(root);
             TestApply(root);
             TestLocalCache(root);
+            TestMarkPredownloadComplete(root);
         }
         catch (Exception ex)
         {

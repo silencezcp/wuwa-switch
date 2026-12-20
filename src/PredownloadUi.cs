@@ -465,9 +465,11 @@ namespace WuWaSwitch
                     totalItems += plan.Items.Count;
                 }
 
+                string targetVersion = plans.Count > 0 ? plans[0].Version : "";
                 if (totalItems == 0)
                 {
                     foreach (ResourcePlan plan in plans) WriteMarker(plan, true);
+                    IncrementalApplyPlanner.MarkPredownloadComplete(clientDir, _tier, targetVersion);
                     Ui(delegate
                     {
                         _totalBytes = 0;
@@ -528,6 +530,7 @@ namespace WuWaSwitch
                     }
                 }
                 SetProgress(totalBytes, totalBytes);
+                if (failed == 0) IncrementalApplyPlanner.MarkPredownloadComplete(clientDir, _tier, targetVersion);
                 Finish(failed == 0,
                     "预下载存在失败项：下载 " + downloaded + " 项，跳过 " + skipped + "，失败 " + failed +
                     "，共 " + ResourcePackDownloader.FormatBytes(totalBytes) + "。可重新打开预下载窗口续传。");

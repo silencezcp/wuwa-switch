@@ -241,6 +241,54 @@ namespace WuWaSwitch
             return result;
         }
 
+        /// <summary>
+        /// Marks the official launcher's own predownload config as completed so the
+        /// launcher shows "predownload complete" for this region/tier. Mirrors the
+        /// exact fields the official launcher writes (verified against a completed
+        /// region): top-level state, bundleStates[TIER].state and isPreDownloadComplete.
+        /// Only marks state when the target version matches the configured version so
+        /// a stale predownload can never be presented as complete.
+        /// </summary>
+        public static bool MarkPredownloadComplete(string clientDir, string tier, string targetVersion)
+        {
+            try
+            {
+                string file = Path.Combine(clientDir, "launcherDownload", "launcherDownloadConfig.json");
+                if (!File.Exists(file)) return false;
+                IDictionary<string, object> root = JsonCodec.Object(JsonCodec.Parse(File.ReadAllText(file, Encoding.UTF8)), "预下载配置");
+                string configured = JsonCodec.Str(root, "version");
+                if (String.IsNullOrEmpty(configured) || configured != targetVersion) return false;
+                string isPre = JsonCodec.Str(root, "isPreDownload");
+                if (!String.Equals(isPre, "True", StringComparison.OrdinalIgnoreCase) &&
+                    !String.Equals(isPre, "true", StringComparison.OrdinalIgnoreCase) &&
+                    !String.Equals(isPre, "1", StringComparison.Ordinal)) return false;
+
+                root["state"] = "download_completed";
+                object bundlesValue;
+                IDictionary<string, object> bundles = root.TryGetValue("bundleStates", out bundlesValue)
+                    ? bundlesValue as IDictionary<string, object> : null;
+                if (bundles == null) return false;
+                bool changed = false;
+                foreach (KeyValuePair<string, object> pair in bundles)
+                {
+                    if (!String.Equals(pair.Key, tier, StringComparison.OrdinalIgnoreCase)) continue;
+                    IDictionary<string, object> bundle = pair.Value as IDictionary<string, object>;
+                    if (bundle == null) continue;
+                    bundle["state"] = "download_completed";
+                    bundle["isPreDownload"] = true;
+                    bundle["isPreDownloadComplete"] = true;
+                    changed = true;
+                }
+                if (!changed) return false;
+                string temp = file + ".wuwa-mark.tmp";
+                File.WriteAllText(temp, JsonCodec.Stringify(root), new UTF8Encoding(false));
+                File.Copy(temp, file, true);
+                File.Delete(temp);
+                return true;
+            }
+            catch { return false; }
+        }
+
         public static string FindHpatchz(string launcherDir)
         {
             // Prefer a private copy shipped with this tool. Once present, applying an
