@@ -56,7 +56,7 @@ namespace WuWaSwitch
                 Console.Error.WriteLine("用法: WuWaCli status | switch cn|global | migrate [--initial cn|global] | repair | restore");
                 Console.Error.WriteLine("      WuWaCli gacha status | scan | sync-link <url> | import <json> | export <uid|all> <path>");
                 Console.Error.WriteLine("      WuWaCli account [--cached]");
-                Console.Error.WriteLine("      WuWaCli resources status|verify|plan|download|predownload|apply|update [--region cn|global] [--tier uhd|hd|sd] [--force-md5] [--dry-run] [--allow-untested] [--cache-root <目录>] [--from-version <版本>] [--packs common,uhd] [--allow-unopened]");
+                Console.Error.WriteLine("      WuWaCli resources status|verify|plan|download|predownload|apply|update|delete [--region cn|global] [--tier uhd|hd|sd] [--force-md5] [--dry-run] [--allow-untested] [--cache-root <目录>] [--from-version <版本>] [--packs common,uhd] [--allow-unopened]");
                 return 64;
             }
             catch (SwitchException ex)
@@ -183,6 +183,7 @@ namespace WuWaSwitch
                 regionKey = String.IsNullOrEmpty(current.ActiveKey) ? "cn" : current.ActiveKey;
             }
             Region region = Regions.Parse(regionKey);
+            if (sub == "delete") return RunDelete(manager, options, region, tier, dryRun);
             string clientDir = ResourcePackPlanner.ResolveClientDir(options, region);
             string launcherDir = options.LauncherDir(region);
             string appId = ResourcePackPlanner.LocalAppId(clientDir);
@@ -279,6 +280,48 @@ namespace WuWaSwitch
             }
             Console.Error.WriteLine("未知资源子命令: " + sub);
             return 64;
+        }
+
+        // Destructive and offline-capable: deletes one quality tier's game content, tier-only
+        // optional/video resources, its launcherDownload cache and version registrations.
+        private static int RunDelete(Manager manager, ManagerOptions options, Region region, string tier, bool dryRun)
+        {
+            if (String.IsNullOrEmpty(tier))
+            {
+                Console.Error.WriteLine("请用 --tier 指定要删除的档位：uhd、hd 或 sd。");
+                return 64;
+            }
+            TierRemovalPlan plan = TierResourceRemover.Plan(options, region, tier);
+            if (!String.IsNullOrEmpty(plan.Error)) { Console.Error.WriteLine(plan.Error); return 2; }
+            Console.WriteLine("[" + Regions.DisplayName(region) + " / " + plan.TierUpper + "] 删除画质资源（内容 + 可选/视频资源 + launcherDownload 缓存 + 版本登记）");
+            Console.WriteLine("  客户端: " + plan.ClientDir);
+            Console.WriteLine("  " + TierResourceRemover.DescribePlan(plan));
+            if (!plan.AnythingToRemove) { Console.WriteLine("没有可删除的 " + plan.TierUpper + " 资源。"); return 0; }
+            foreach (TierRemovalItem item in plan.Items)
+                Console.WriteLine("  " + (item.IsDirectory ? "[目录] " : "[文件] ") + item.Kind + "  " + item.Path +
+                    "  " + ResourcePackDownloader.FormatBytes(item.Bytes) +
+                    (item.Files > 1 ? " / " + item.Files + " 个文件" : ""));
+            if (plan.HasRegistration)
+                Console.WriteLine("  [登记] 将清除 launcherDownloadConfig.json、launcherDownload\\launcherDownloadConfig.json 与 launcherDownloadConfig\\" +
+                    plan.Tier + ".json 中的 " + plan.TierUpper + " 登记");
+            if (!dryRun)
+            {
+                ManagerStatus status = manager.Inspect(false);
+                int running = status.GameProcesses.Count + status.LauncherProcesses.Count + status.UpdaterProcesses.Count;
+                if (running > 0)
+                {
+                    Console.Error.WriteLine("检测到游戏/官方启动器/更新器仍在运行（" + running + " 个进程），请先完全退出后再删除画质资源。");
+                    return 5;
+                }
+            }
+            TierRemovalResult result = TierResourceRemover.Execute(options, region, tier, plan, dryRun, System.Console.WriteLine);
+            Console.WriteLine((dryRun ? "演练完成" : "删除完成") + "：" + result.RemovedEntries + " 项 / " +
+                ResourcePackDownloader.FormatBytes(result.RemovedBytes) + "（" + result.RemovedFiles + " 个文件）" +
+                (result.ConfigUpdated ? "，已更新版本登记" : "") + "。");
+            foreach (string error in result.Errors) Console.Error.WriteLine("  失败: " + error);
+            if (result.Errors.Count > 0) return 3;
+            if (!dryRun) Console.WriteLine("提示：该档位已不可用于启动；需要时可在主页点击该档位重新下载。");
+            return 0;
         }
 
         private static int RunApply(Manager manager, OfficialIndex index, Region region, string clientDir,

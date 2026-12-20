@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace WuWaSwitch
 {
@@ -371,6 +372,76 @@ namespace WuWaSwitch
 
     public static class HttpResource
     {
+        // Large files are split into several Range connections so the Akamai/Xbox CDN can
+        // fill the whole local link instead of being limited by one TCP stream.
+        private const long ParallelThreshold = 12L * 1024 * 1024;
+        private const int MaxSegments = 6;
+        private const long MinSegmentBytes = 2L * 1024 * 1024;
+        private const int BufferSize = 524288;
+        private const int SegmentAttempts = 3;
+
+        private sealed class RangeUnsupportedException : Exception { }
+
+        static HttpResource()
+        {
+            try
+            {
+                ServicePointManager.DefaultConnectionLimit = 64;
+                ServicePointManager.Expect100Continue = false;
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            }
+            catch { }
+        }
+
+        public static int ParallelSegments(long expectedSize)
+        {
+            if (expectedSize < ParallelThreshold) return 1;
+            long bySize = expectedSize / MinSegmentBytes;
+            if (bySize < 2) return 1;
+            if (bySize > MaxSegments) bySize = MaxSegments;
+            return (int)bySize;
+        }
+
+        public static void SplitRange(long size, int segments, out long[] starts, out long[] ends)
+        {
+            if (segments < 1) segments = 1;
+            long chunk = (size + segments - 1) / segments;
+            if (chunk <= 0) chunk = 1;
+            starts = new long[segments];
+            ends = new long[segments];
+            for (int i = 0; i < segments; i++)
+            {
+                starts[i] = chunk * i;
+                long end = chunk * (i + 1) - 1;
+                if (end > size - 1) end = size - 1;
+                ends[i] = end;
+            }
+        }
+
+        private static string PartPath(string temp, int index)
+        {
+            return temp + ".part" + index;
+        }
+
+        private static void CleanupParts(string temp)
+        {
+            for (int i = 0; i < 32; i++)
+            {
+                try
+                {
+                    string part = PartPath(temp, i);
+                    if (File.Exists(part)) File.Delete(part);
+                }
+                catch { }
+            }
+        }
+
+        public static void CleanupTemp(string temp)
+        {
+            CleanupParts(temp);
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+        }
+
         public static byte[] GetBytes(string url)
         {
             HttpWebRequest request = Create(url);
@@ -403,52 +474,235 @@ namespace WuWaSwitch
                     String.Equals(ResourceHash.Md5File(temp), expectedMd5, StringComparison.OrdinalIgnoreCase);
                 if (complete)
                 {
+                    CleanupParts(temp);
                     if (File.Exists(path)) File.Delete(path);
                     File.Move(temp, path);
                     return;
                 }
+                CleanupTemp(temp);
                 existing = 0;
             }
-            for (int attempt = 0; attempt < 2; attempt++)
+            int segments = ParallelSegments(expectedSize);
+            if (segments > 1)
             {
-                HttpWebRequest request = Create(url);
-                if (existing > 0) request.AddRange(existing);
                 try
                 {
-                    using (WebResponse response = request.GetResponse())
-                    using (Stream input = response.GetResponseStream())
-                    using (FileStream output = new FileStream(temp, existing > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write))
+                    DownloadParallel(url, temp, expectedSize, segments, progress);
+                }
+                catch (RangeUnsupportedException)
+                {
+                    CleanupTemp(temp);
+                    DownloadSingle(url, temp, expectedSize, 0, progress);
+                }
+            }
+            else DownloadSingle(url, temp, expectedSize, existing, progress);
+
+            if (expectedSize > 0 && new FileInfo(temp).Length != expectedSize)
+            {
+                CleanupTemp(temp);
+                throw new SwitchException("下载后文件大小不符：" + path);
+            }
+            if (!String.IsNullOrEmpty(expectedMd5) && !String.Equals(ResourceHash.Md5File(temp), expectedMd5, StringComparison.OrdinalIgnoreCase))
+            {
+                CleanupTemp(temp);
+                throw new SwitchException("下载后 MD5 校验失败：" + path);
+            }
+            CleanupParts(temp);
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(temp, path);
+        }
+
+        private static void DownloadParallel(string url, string temp, long expectedSize, int segments, Action<long, long> progress)
+        {
+            // A legacy partial .temp cannot be split across ranges; start clean segment parts.
+            CleanupTemp(temp);
+            long[] starts, ends;
+            SplitRange(expectedSize, segments, out starts, out ends);
+            int count = starts.Length;
+            long[] doneBytes = new long[count];
+            long totalDone = 0;
+            for (int i = 0; i < count; i++)
+            {
+                string part = PartPath(temp, i);
+                long len = File.Exists(part) ? new FileInfo(part).Length : 0;
+                long need = ends[i] - starts[i] + 1;
+                if (len > need) { try { File.Delete(part); } catch { } len = 0; }
+                if (len < 0) len = 0;
+                doneBytes[i] = len;
+                totalDone += len;
+            }
+            if (progress != null) progress(totalDone, expectedSize);
+            Exception failure = null;
+            bool unsupported = false;
+            object gate = new object();
+            Thread[] threads = new Thread[count];
+            for (int i = 0; i < count; i++)
+            {
+                int slot = i;
+                threads[i] = new Thread(delegate()
+                {
+                    try
                     {
-                        byte[] buffer = new byte[262144];
-                        long done = existing;
+                        DownloadSegment(url, PartPath(temp, slot), starts[slot], ends[slot], expectedSize,
+                            delegate(long done)
+                            {
+                                long previous = Interlocked.Exchange(ref doneBytes[slot], done);
+                                long delta = done - previous;
+                                if (delta == 0) return;
+                                long now = Interlocked.Add(ref totalDone, delta);
+                                if (progress != null) progress(now, expectedSize);
+                            });
+                    }
+                    catch (RangeUnsupportedException)
+                    {
+                        lock (gate) unsupported = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        lock (gate) { if (failure == null) failure = ex; }
+                    }
+                });
+                threads[i].IsBackground = true;
+                threads[i].Start();
+            }
+            foreach (Thread t in threads) t.Join();
+            if (unsupported) throw new RangeUnsupportedException();
+            if (failure != null)
+            {
+                // Keep part files so the next attempt resumes where each segment stopped.
+                throw new SwitchException("分段下载中断：" + failure.Message);
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(temp));
+            byte[] buffer = new byte[1048576];
+            using (FileStream output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1048576))
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    using (FileStream input = new FileStream(PartPath(temp, i), FileMode.Open, FileAccess.Read, FileShare.Read, 1048576))
+                    {
                         int read;
-                        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                        while ((read = input.Read(buffer, 0, buffer.Length)) > 0) output.Write(buffer, 0, read);
+                    }
+                }
+            }
+            CleanupParts(temp);
+        }
+
+        private static void DownloadSegment(string url, string part, long start, long end, long totalSize, Action<long> progress)
+        {
+            long need = end - start + 1;
+            for (int attempt = 0; attempt < SegmentAttempts; attempt++)
+            {
+                long local = File.Exists(part) ? new FileInfo(part).Length : 0;
+                if (local > need) { try { File.Delete(part); } catch { } local = 0; }
+                if (local == need) { if (progress != null) progress(need); return; }
+                try
+                {
+                    long from = start + local;
+                    HttpWebRequest request = Create(url);
+                    request.AddRange(from, end);
+                    using (WebResponse response = request.GetResponse())
+                    {
+                        HttpWebResponse http = response as HttpWebResponse;
+                        if (http != null && http.StatusCode != HttpStatusCode.PartialContent)
+                            throw new RangeUnsupportedException();
+                        using (Stream input = response.GetResponseStream())
+                        using (FileStream output = new FileStream(part, local > 0 ? FileMode.Append : FileMode.Create,
+                            FileAccess.Write, FileShare.Read, BufferSize))
                         {
-                            output.Write(buffer, 0, read);
-                            done += read;
-                            if (progress != null) progress(done, expectedSize > 0 ? expectedSize : done);
+                            byte[] buffer = new byte[BufferSize];
+                            long done = local;
+                            int read;
+                            while (done < need && (read = input.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                if (done + read > need) read = (int)(need - done);
+                                output.Write(buffer, 0, read);
+                                done += read;
+                                if (progress != null) progress(done);
+                            }
                         }
                     }
+                    local = File.Exists(part) ? new FileInfo(part).Length : 0;
+                    if (local == need) return;
+                    if (local > need) { try { File.Delete(part); } catch { } }
+                }
+                catch (RangeUnsupportedException) { throw; }
+                catch (WebException ex)
+                {
+                    HttpWebResponse http = ex.Response as HttpWebResponse;
+                    if (http != null && http.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+                    {
+                        try { if (File.Exists(part)) File.Delete(part); } catch { }
+                        continue;
+                    }
+                    if (attempt == SegmentAttempts - 1) throw;
+                    Thread.Sleep(350 * (attempt + 1));
+                }
+                catch (IOException)
+                {
+                    if (attempt == SegmentAttempts - 1) throw;
+                    Thread.Sleep(350 * (attempt + 1));
+                }
+            }
+            throw new SwitchException("分段下载重试耗尽：" + Path.GetFileName(part));
+        }
+
+        private static void DownloadSingle(string url, string temp, long expectedSize, long existing, Action<long, long> progress)
+        {
+            if (expectedSize > 0 && existing > expectedSize) existing = 0;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    HttpWebRequest request = Create(url);
+                    if (existing > 0) request.AddRange(existing);
+                    using (WebResponse response = request.GetResponse())
+                    {
+                        HttpWebResponse http = response as HttpWebResponse;
+                        if (existing > 0 && http != null && http.StatusCode == HttpStatusCode.OK)
+                        {
+                            // Server ignored the resume range: restart the file from zero.
+                            existing = 0;
+                            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                            continue;
+                        }
+                        using (Stream input = response.GetResponseStream())
+                        using (FileStream output = new FileStream(temp, existing > 0 ? FileMode.Append : FileMode.Create,
+                            FileAccess.Write, FileShare.Read, BufferSize))
+                        {
+                            byte[] buffer = new byte[BufferSize];
+                            long done = existing;
+                            int read;
+                            while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                output.Write(buffer, 0, read);
+                                done += read;
+                                if (progress != null) progress(done, expectedSize > 0 ? expectedSize : done);
+                            }
+                        }
+                    }
+                    break;
                 }
                 catch (WebException ex)
                 {
-                    if (attempt == 0 && existing > 0 && ex.Response != null &&
-                        ((HttpWebResponse)ex.Response).StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+                    HttpWebResponse http = ex.Response as HttpWebResponse;
+                    if (http != null && http.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
                     {
                         existing = 0;
-                        if (File.Exists(temp)) File.Delete(temp);
+                        try { if (File.Exists(temp)) File.Delete(temp); } catch { }
                         continue;
                     }
-                    throw;
+                    if (attempt == 2) throw;
+                    existing = File.Exists(temp) ? new FileInfo(temp).Length : 0;
+                    Thread.Sleep(350 * (attempt + 1));
                 }
-                break;
+                catch (IOException)
+                {
+                    if (attempt == 2) throw;
+                    existing = File.Exists(temp) ? new FileInfo(temp).Length : 0;
+                    Thread.Sleep(350 * (attempt + 1));
+                }
             }
-            if (expectedSize > 0 && new FileInfo(temp).Length != expectedSize)
-                throw new SwitchException("下载后文件大小不符：" + path);
-            if (!String.IsNullOrEmpty(expectedMd5) && !String.Equals(ResourceHash.Md5File(temp), expectedMd5, StringComparison.OrdinalIgnoreCase))
-                throw new SwitchException("下载后 MD5 校验失败：" + path);
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(temp, path);
         }
 
         private static HttpWebRequest Create(string url)
@@ -459,6 +713,7 @@ namespace WuWaSwitch
             request.UserAgent = "WuWaSwitch/1.0 (+local resource manager)";
             request.Timeout = 30000;
             request.ReadWriteTimeout = 120000;
+            request.KeepAlive = true;
             request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             return request;
         }
@@ -588,7 +843,7 @@ namespace WuWaSwitch
             plan.ClientDir = plan.RootDir;
             plan.CdnUrl = index.CdnUrl;
             plan.Warning = region == Region.Global && tier != "hd" ? "国际服非 HD 档为实验性档位" : "";
-            string manifestUrl = index.CdnUrl + (pack.IndexFile ?? "").TrimStart('/');
+            string manifestUrl = JoinUrl(index.CdnUrl, pack.IndexFile);
             byte[] bytes = Fetch(fetchBytes, manifestUrl);
             VerifyManifest(bytes, pack.IndexFileMd5, manifestUrl);
             ResourceManifest manifest = ResourceManifest.Parse(Encoding.UTF8.GetString(bytes));
@@ -596,7 +851,7 @@ namespace WuWaSwitch
             prefixes.Add("Client/Content/" + tier.ToUpperInvariant() + "/");
             // 3.7+ optional packs live in a versioned Client/Saved/Resources directory.
             if (!String.IsNullOrEmpty(pack.Version)) prefixes.Add("Client/Saved/Resources/" + pack.Version + "/");
-            string baseUrl = index.CdnUrl + (pack.BaseUrl ?? "").TrimStart('/');
+            string baseUrl = JoinUrl(index.CdnUrl, pack.BaseUrl);
             Fill(plan, manifest, baseUrl, index.CdnUrl, prefixes, forceMd5, null);
             return plan;
         }
@@ -682,16 +937,28 @@ namespace WuWaSwitch
             }
             if (bytes == null)
             {
-                string manifestUrl = index.CdnUrl + (patch.IndexFile ?? "").TrimStart('/');
+                string manifestUrl = JoinUrl(index.CdnUrl, patch.IndexFile);
                 bytes = Fetch(fetchBytes, manifestUrl);
                 VerifyManifest(bytes, patch.IndexFileMd5, manifestUrl);
             }
             ResourceManifest manifest = ResourceManifest.Parse(Encoding.UTF8.GetString(bytes));
-            string baseUrl = index.CdnUrl + (patch.BaseUrl ?? "").TrimStart('/');
+            // Official patch baseUrls are inconsistent: most end with "/", while the
+            // international common 3.8.0 baseUrl ends with ".../resources" (no slash).
+            // JoinUrl guarantees exactly one separator so ".../resources" + file resolves.
+            string baseUrl = JoinUrl(index.CdnUrl, patch.BaseUrl);
             // Default is a size-based check: MD5 of every cached file (tens of GiB) is
             // only requested explicitly with --force-md5. Downloads are always verified.
             Fill(plan, manifest, baseUrl, index.CdnUrl, new List<string>(), forceMd5, progress);
             return plan;
+        }
+
+        /// <summary>Joins a CDN prefix and relative path with exactly one slash; tolerates missing trailing slashes in index.json baseUrls.</summary>
+        public static string JoinUrl(string prefix, string relative)
+        {
+            string left = (prefix ?? "").TrimEnd('/');
+            string right = (relative ?? "").TrimStart('/');
+            if (right.Length == 0) return left;
+            return left + "/" + right;
         }
 
         private static byte[] Fetch(Func<string, byte[]> fetchBytes, string url)
@@ -733,8 +1000,8 @@ namespace WuWaSwitch
                 // An entry with fromFolder lives in a different CDN directory than the
                 // patch baseUrl (official 4.0 predownload mixes full zips and .krpdiff).
                 string url = String.IsNullOrEmpty(entry.FromFolder)
-                    ? baseUrl + normalized
-                    : cdnUrl + entry.FromFolder.TrimEnd('/') + "/" + normalized;
+                    ? JoinUrl(baseUrl, normalized)
+                    : JoinUrl(cdnUrl + entry.FromFolder, normalized);
                 string reason = "";
                 bool exists = File.Exists(local);
                 if (!exists) { reason = "缺失"; plan.Missing++; }
@@ -788,6 +1055,36 @@ namespace WuWaSwitch
 
     public static class ResourcePackDownloader
     {
+        // Several files are downloaded at once; each large file additionally fans out into
+        // Range segments (see HttpResource), so the CDN can fill the user's full bandwidth.
+        private const int MaxFileWorkers = 4;
+
+        private sealed class DownloadShared
+        {
+            public long CompletedBytes;
+            public int CompletedItems;
+            public int Started;
+            public long[] SlotBytes;
+            public readonly object Sync = new object();
+            public Action<long, long, int, int> Progress;
+            public Action<string> Log;
+            public long TotalBytes;
+            public int TotalItems;
+
+            public void Report()
+            {
+                Action<long, long, int, int> callback = Progress;
+                if (callback == null) return;
+                lock (Sync)
+                {
+                    long done = Interlocked.Read(ref CompletedBytes);
+                    for (int i = 0; i < SlotBytes.Length; i++) done += Interlocked.Read(ref SlotBytes[i]);
+                    try { callback(done, TotalBytes, CompletedItems, TotalItems); }
+                    catch { }
+                }
+            }
+        }
+
         public static ResourceDownloadResult Execute(ResourcePlan plan, bool dryRun, Action<string> log)
         {
             return Execute(plan, dryRun, log, null);
@@ -795,59 +1092,114 @@ namespace WuWaSwitch
 
         // progress(doneBytes, totalBytes, doneItems, totalItems) fires both inside a file
         // (as bytes arrive) and after each item completes, so a UI can show real throughput.
+        // Callbacks are serialized; callers do not need their own locking.
         public static ResourceDownloadResult Execute(ResourcePlan plan, bool dryRun, Action<string> log,
             Action<long, long, int, int> progress)
         {
             ResourceDownloadResult result = new ResourceDownloadResult();
-            long completedBytes = 0;
-            int completedItems = 0;
-            foreach (DownloadItem item in plan.Items)
+            int itemCount = plan.Items.Count;
+            if (itemCount == 0) return result;
+            if (dryRun)
             {
-                if (dryRun)
+                long dryBytes = 0;
+                for (int i = 0; i < itemCount; i++)
                 {
+                    DownloadItem item = plan.Items[i];
                     if (log != null) log("  [dry-run] " + item.Reason + " " + item.Entry.Dest + " " + FormatBytes(item.Entry.Size));
                     result.Skipped++;
-                    completedItems++;
-                    if (progress != null) progress(completedBytes, plan.TotalBytes, completedItems, plan.Items.Count);
-                    continue;
+                    if (progress != null) progress(dryBytes, plan.TotalBytes, i + 1, itemCount);
                 }
-                bool ok = false;
-                string last = "";
-                for (int attempt = 0; attempt < 3 && !ok; attempt++)
+                return result;
+            }
+
+            int workers = Math.Min(MaxFileWorkers, itemCount);
+            DownloadShared shared = new DownloadShared();
+            shared.TotalBytes = plan.TotalBytes;
+            shared.TotalItems = itemCount;
+            shared.SlotBytes = new long[workers];
+            shared.Progress = progress;
+            shared.Log = delegate(string line)
+            {
+                if (log == null) return;
+                lock (shared.Sync)
                 {
-                    try
-                    {
-                        if (log != null) log("  下载 " + (result.Downloaded + result.Failed + 1) + "/" + plan.Items.Count +
-                            (attempt > 0 ? "（第 " + (attempt + 1) + " 次尝试）" : "") +
-                            "：" + item.Entry.Dest + " " + FormatBytes(item.Entry.Size));
-                        HttpResource.DownloadFile(item.Url, item.LocalPath, item.Entry.Size, item.Entry.Md5,
-                            delegate(long fileDone, long fileTotal)
-                            {
-                                if (progress != null) progress(completedBytes + fileDone, plan.TotalBytes, completedItems, plan.Items.Count);
-                            });
-                        ok = true;
-                        result.Downloaded++;
-                        result.Bytes += item.Entry.Size;
-                    }
-                    catch (Exception ex)
-                    {
-                        last = ex.Message;
-                        try { if (File.Exists(item.LocalPath + ".temp")) File.Delete(item.LocalPath + ".temp"); }
-                        catch { }
-                    }
+                    try { log(line); }
+                    catch { }
                 }
-                if (ok) completedBytes += item.Entry.Size;
+            };
+            int nextIndex = -1;
+            Thread[] threads = new Thread[workers];
+            for (int w = 0; w < workers; w++)
+            {
+                int slot = w;
+                threads[w] = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        int index = Interlocked.Increment(ref nextIndex);
+                        if (index >= itemCount) break;
+                        DownloadOne(plan.Items[index], slot, shared, result);
+                    }
+                });
+                threads[w].IsBackground = true;
+                threads[w].Start();
+            }
+            foreach (Thread t in threads) t.Join();
+            shared.Report();
+            return result;
+        }
+
+        private static void DownloadOne(DownloadItem item, int slot, DownloadShared shared, ResourceDownloadResult result)
+        {
+            bool ok = false;
+            string last = "";
+            for (int attempt = 0; attempt < 3 && !ok; attempt++)
+            {
+                int sequence = Interlocked.Increment(ref shared.Started);
+                shared.Log("  下载 " + sequence + "/" + shared.TotalItems +
+                    (attempt > 0 ? "（第 " + (attempt + 1) + " 次尝试）" : "") +
+                    "：" + item.Entry.Dest + " " + FormatBytes(item.Entry.Size));
+                try
+                {
+                    HttpResource.DownloadFile(item.Url, item.LocalPath, item.Entry.Size, item.Entry.Md5,
+                        delegate(long fileDone, long fileTotal)
+                        {
+                            Interlocked.Exchange(ref shared.SlotBytes[slot], fileDone);
+                            shared.Report();
+                        });
+                    ok = true;
+                }
+                catch (Exception ex)
+                {
+                    last = ex.Message;
+                    Interlocked.Exchange(ref shared.SlotBytes[slot], 0L);
+                    HttpResource.CleanupTemp(item.LocalPath + ".temp");
+                }
+            }
+            // Move the finished file's bytes from the worker slot to CompletedBytes while
+            // holding Sync, so progress never dips or briefly double-counts at a file switch
+            // (that sawtooth made the displayed speed jump between high and low values).
+            string failure = null;
+            lock (shared.Sync)
+            {
+                if (ok)
+                {
+                    Interlocked.Add(ref shared.CompletedBytes, item.Entry.Size);
+                    shared.SlotBytes[slot] = 0L;
+                    result.Downloaded++;
+                    result.Bytes += item.Entry.Size;
+                }
                 else
                 {
+                    shared.SlotBytes[slot] = 0L;
+                    failure = item.Entry.Dest + "：" + last;
                     result.Failed++;
-                    string error = item.Entry.Dest + "：" + last;
-                    result.Errors.Add(error);
-                    if (log != null) log("  失败 " + error);
+                    result.Errors.Add(failure);
                 }
-                completedItems++;
-                if (progress != null) progress(completedBytes, plan.TotalBytes, completedItems, plan.Items.Count);
+                Interlocked.Increment(ref shared.CompletedItems);
             }
-            return result;
+            if (failure != null) shared.Log("  失败 " + failure);
+            shared.Report();
         }
 
         public static void WritePlanFile(ResourcePlan plan, string path)
@@ -886,6 +1238,39 @@ namespace WuWaSwitch
             if (bytes >= 1073741824L) return (bytes / 1073741824.0).ToString("0.00", CultureInfo.InvariantCulture) + " GiB";
             if (bytes >= 1048576L) return (bytes / 1048576.0).ToString("0.00", CultureInfo.InvariantCulture) + " MiB";
             return bytes.ToString(CultureInfo.InvariantCulture) + " B";
+        }
+
+        /// <summary>Throughput with an automatically chosen unit: B/s → KB/s → MB/s → GB/s.</summary>
+        public static string FormatSpeed(double bytesPerSecond)
+        {
+            if (double.IsNaN(bytesPerSecond) || double.IsInfinity(bytesPerSecond) || bytesPerSecond < 0) bytesPerSecond = 0;
+            if (bytesPerSecond < 1024d) return bytesPerSecond.ToString("0", CultureInfo.InvariantCulture) + " B/s";
+            if (bytesPerSecond < 1048576d) return (bytesPerSecond / 1024d).ToString("0.0", CultureInfo.InvariantCulture) + " KB/s";
+            if (bytesPerSecond < 1073741824d) return (bytesPerSecond / 1048576d).ToString("0.0", CultureInfo.InvariantCulture) + " MB/s";
+            return (bytesPerSecond / 1073741824d).ToString("0.00", CultureInfo.InvariantCulture) + " GB/s";
+        }
+
+        /// <summary>Estimated remaining download time as HH:MM:SS from remaining bytes and smoothed speed.</summary>
+        public static string FormatEta(long remainingBytes, double bytesPerSecond)
+        {
+            if (remainingBytes <= 0) return "预计剩余 00:00:00";
+            if (double.IsNaN(bytesPerSecond) || double.IsInfinity(bytesPerSecond) || bytesPerSecond <= 2048) return "预计剩余 --:--:--";
+            double seconds = remainingBytes / bytesPerSecond;
+            if (seconds > 359999.0) seconds = 359999.0;
+            TimeSpan value = TimeSpan.FromSeconds(seconds);
+            return "预计剩余 " + ((int)value.TotalHours).ToString("00", CultureInfo.InvariantCulture) + ":" +
+                value.Minutes.ToString("00", CultureInfo.InvariantCulture) + ":" +
+                value.Seconds.ToString("00", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>Transferred amount with an automatically chosen unit: B → KB → MB → GB.</summary>
+        public static string FormatSize(long bytes)
+        {
+            if (bytes < 0) bytes = 0;
+            if (bytes < 1024L) return bytes.ToString(CultureInfo.InvariantCulture) + " B";
+            if (bytes < 1048576L) return (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
+            if (bytes < 1073741824L) return (bytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB";
+            return (bytes / 1073741824.0).ToString("0.00", CultureInfo.InvariantCulture) + " GB";
         }
     }
 

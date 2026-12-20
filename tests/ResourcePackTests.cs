@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -283,6 +283,85 @@ internal static class ResourcePackTests
             try { ResourcePackPlanner.BuildPredownloadPlan(index, Region.China, "uhd", client, null, "9.9.9", preFetch); }
             catch (SwitchException) { overrideRejected = true; }
             Assert(overrideRejected, "explicit --from-version is honoured instead of silently guessing");
+
+            // Multi-connection downloader: large files fan out into Range segments that
+            // cover the file exactly once, so parallel connections cannot corrupt output.
+            Assert(HttpResource.ParallelSegments(5L * 1024 * 1024) == 1, "small files stay on one connection");
+            Assert(HttpResource.ParallelSegments(100L * 1024 * 1024) == 6, "large files use up to six Range segments");
+            Assert(ResourcePackPlanner.JoinUrl("https://cdn.example/root/resources", "3.8.0_4.0.0_group_24.krpdiff") ==
+                "https://cdn.example/root/resources/3.8.0_4.0.0_group_24.krpdiff" &&
+                ResourcePackPlanner.JoinUrl("https://cdn.example/root/zip/", "Client/Content/UHD/a.pak") ==
+                "https://cdn.example/root/zip/Client/Content/UHD/a.pak" &&
+                ResourcePackPlanner.JoinUrl("https://cdn.example/root/", "/x/y.bin") ==
+                "https://cdn.example/root/x/y.bin",
+                "CDN baseUrl joins with exactly one slash even when index.json omits the trailing slash");
+            Assert(ResourcePackDownloader.FormatSpeed(512) == "512 B/s" &&
+                ResourcePackDownloader.FormatSpeed(139046) == "135.8 KB/s" &&
+                ResourcePackDownloader.FormatSpeed(45.4 * 1024 * 1024) == "45.4 MB/s" &&
+                ResourcePackDownloader.FormatSpeed(1.5 * 1024 * 1024 * 1024) == "1.50 GB/s",
+                "download speed dynamically switches between B/s, KB/s, MB/s and GB/s");
+            Assert(ResourcePackDownloader.FormatSize(770048) == "752.0 KB" &&
+                ResourcePackDownloader.FormatSize(18L * 1024 * 1024 * 1024) == "18.00 GB",
+                "transferred size dynamically shows KB / MB / GB instead of raw bytes");
+            Assert(ResourcePackDownloader.FormatEta(10L * 1024 * 1024 * 1024, 10.0 * 1024 * 1024) == "预计剩余 00:17:04" &&
+                ResourcePackDownloader.FormatEta(0, 0) == "预计剩余 00:00:00" &&
+                ResourcePackDownloader.FormatEta(1000, 0) == "预计剩余 --:--:--",
+                "ETA uses remaining bytes divided by smoothed speed, and shows placeholders until speed is known");
+            long splitSize = 100L * 1024 * 1024 + 17;
+            long[] segStarts, segEnds;
+            HttpResource.SplitRange(splitSize, 6, out segStarts, out segEnds);
+            bool contiguous = segStarts.Length == 6 && segStarts[0] == 0 && segEnds[segEnds.Length - 1] == splitSize - 1;
+            long covered = 0;
+            for (int i = 0; i < segStarts.Length; i++)
+            {
+                if (i > 0 && segStarts[i] != segEnds[i - 1] + 1) contiguous = false;
+                if (segEnds[i] < segStarts[i]) contiguous = false;
+                else covered += segEnds[i] - segStarts[i] + 1;
+            }
+            Assert(contiguous && covered == splitSize,
+                "Range segments cover every byte exactly once with no gap or overlap");
+
+            // Opt-in live check (set WUWA_LIVE_DL_TEST=1) against the real official CDN:
+            // downloads one 12-60 MiB pending pack file through the parallel Range path.
+            if (Environment.GetEnvironmentVariable("WUWA_LIVE_DL_TEST") == "1")
+            {
+                ManagerOptions liveOptions = ManagerOptions.Defaults();
+                string liveClient = Path.Combine(root, "live-client");
+                Directory.CreateDirectory(liveClient);
+                OfficialChannel liveChannel = OfficialChannelReader.Read(liveOptions.LauncherDir(Region.China), "10003");
+                OfficialIndex liveIndex = ResourcePackPlanner.FetchIndex(liveChannel);
+                ResourcePlan livePlan = ResourcePackPlanner.BuildInstallPlan(liveIndex, Region.China, "uhd", liveClient,
+                    false, true, null);
+                DownloadItem livePick = null;
+                foreach (DownloadItem it in livePlan.Items)
+                    if (it.Entry.Size >= 12L * 1024 * 1024 && it.Entry.Size <= 60L * 1024 * 1024) { livePick = it; break; }
+                if (livePick != null)
+                {
+                    string liveDest = Path.Combine(root, "live-" + Path.GetFileName(livePick.Entry.Dest));
+                    DateTime liveStart = DateTime.UtcNow;
+                    long liveLast = 0;
+                    HttpResource.DownloadFile(livePick.Url, liveDest, livePick.Entry.Size, livePick.Entry.Md5,
+                        delegate(long done, long total)
+                        {
+                            if (done - liveLast >= 8L * 1024 * 1024 || done == total)
+                            {
+                                liveLast = done;
+                                double sec = Math.Max(0.001, (DateTime.UtcNow - liveStart).TotalSeconds);
+                                Console.WriteLine("  LIVE " + ResourcePackDownloader.FormatBytes(done) + "/" +
+                                    ResourcePackDownloader.FormatBytes(total) + "  " +
+                                    ResourcePackDownloader.FormatBytes((long)(done / sec)) + "/s");
+                            }
+                        });
+                    double liveSeconds = (DateTime.UtcNow - liveStart).TotalSeconds;
+                    Console.WriteLine("  LIVE OK " + Path.GetFileName(livePick.Entry.Dest) + " " +
+                        ResourcePackDownloader.FormatBytes(livePick.Entry.Size) + " in " + liveSeconds.ToString("0.00") +
+                        "s = " + ResourcePackDownloader.FormatBytes((long)(livePick.Entry.Size / Math.Max(0.001, liveSeconds))) +
+                        "/s, segments=" + HttpResource.ParallelSegments(livePick.Entry.Size));
+                    Assert(File.Exists(liveDest) && new FileInfo(liveDest).Length == livePick.Entry.Size,
+                        "live CDN parallel download writes the full file");
+                }
+                else Console.WriteLine("  LIVE skipped (no pending 12-60 MiB file)");
+            }
         }
         catch (Exception ex)
         {

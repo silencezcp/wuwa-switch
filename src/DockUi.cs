@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace WuWaSwitch
 {
-    /// <summary>Small bottom-right desktop dock shown when a top-level window is sent to the background.</summary>
+    /// <summary>System-tray-only background handler. The old bottom-right floating panel was removed.</summary>
     internal sealed class BackgroundDock : Form
     {
         private const float BaseW = 326f;
@@ -56,7 +56,7 @@ namespace WuWaSwitch
             _menu.Items.Add(exit);
             _tray = new NotifyIcon();
             _tray.Icon = _icon != null ? _icon : SystemIcons.Application;
-            _tray.Text = "WuWa Switch · 后台运行";
+            _tray.Text = "WuWa Switch · 双击恢复 · 右键退出";
             _tray.ContextMenuStrip = _menu;
             _tray.DoubleClick += delegate { RestoreOwner(); };
             _timer.Interval = 55;
@@ -87,18 +87,8 @@ namespace WuWaSwitch
 
         public void ShowDock()
         {
-            Rectangle area = Screen.FromControl(_owner).WorkingArea;
-            int width = (int)Math.Round(BaseW * _scale);
-            int height = (int)Math.Round(BaseH * _scale);
-            int margin = (int)Math.Round(18f * _scale);
-            Location = new Point(Math.Max(area.Left, area.Right - width - margin),
-                Math.Max(area.Top, area.Bottom - height - margin));
-            _hover = false; _hoverAnim = 0f;
+            // Only the tray icon is shown; the old floating panel is intentionally gone.
             _tray.Visible = true;
-            Show();
-            using (GraphicsPath path = Draw.RoundRect(0f, 0f, ClientSize.Width, ClientSize.Height, 18f * _scale))
-                Region = new System.Drawing.Region(path);
-            Invalidate();
         }
 
         private void RestoreOwner()

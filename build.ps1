@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "Cannot find the built-in C# compiler: $csc" }
@@ -12,10 +12,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
 
     $common = @('/nologo', '/optimize+', '/platform:x64', '/codepage:65001')
-    & $csc @common /target:exe /out:build\WuWaCli.exe /r:System.Core.dll /r:System.Web.Extensions.dll src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\IncrementalApply.cs src\Cli.cs
+    & $csc @common /target:exe /out:build\WuWaCli.exe /r:System.Core.dll /r:System.Web.Extensions.dll src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\Cli.cs
     if ($LASTEXITCODE -ne 0) { throw 'CLI compilation failed' }
 
-    & $csc @common /target:exe /out:build\WuWaSwitch.Tests.exe /r:System.Core.dll /r:System.Web.Extensions.dll src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\IncrementalApply.cs tests\Tests.cs tests\GachaTests.cs tests\AccountTests.cs tests\SettingsTests.cs tests\ResourcePackTests.cs tests\IncrementalApplyTests.cs
+    & $csc @common /target:exe /out:build\WuWaSwitch.Tests.exe /r:System.Core.dll /r:System.Web.Extensions.dll src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs tests\Tests.cs tests\GachaTests.cs tests\AccountTests.cs tests\SettingsTests.cs tests\ResourcePackTests.cs tests\IncrementalApplyTests.cs tests\TierCleanupTests.cs
     if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
 
     & $csc @common /target:winexe /win32icon:assets\app.ico /win32manifest:src\app.manifest `
@@ -24,8 +24,9 @@ try {
         /resource:assets\account-icons\liveness.png,WuWaSwitch.account.liveness.png `
         /resource:assets\account-icons\stored.png,WuWaSwitch.account.stored.png `
         /resource:assets\account-icons\battlepass.png,WuWaSwitch.account.battlepass.png `
+        /resource:assets\bg\official-bg.bin,WuWaSwitch.bg.frames `
         /out:build\WuWaSwitch.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll `
-        src\AssemblyInfo.cs src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\IncrementalApply.cs src\Program.cs src\ModernDialog.cs src\PredownloadUi.cs src\GameUpdate.cs src\GachaUi.cs src\AccountUi.cs src\SettingsUi.cs src\DockUi.cs
+        src\AssemblyInfo.cs src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\Program.cs src\ModernDialog.cs src\BackgroundAnimation.cs src\PredownloadUi.cs src\GameUpdate.cs src\GachaUi.cs src\AccountUi.cs src\SettingsUi.cs src\TierCleanupUi.cs src\DockUi.cs
     if ($LASTEXITCODE -ne 0) { throw 'UI compilation failed' }
 
     & build\WuWaSwitch.Tests.exe

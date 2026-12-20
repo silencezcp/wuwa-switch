@@ -1,4 +1,4 @@
-# WuWaCli 命令行使用说明
+﻿# WuWaCli 命令行使用说明
 
 鸣潮双服切换台的命令行工具，用于区服切换、目录修复、画质资源下载、抽卡档案与实时账号查询。所有命令与界面共用同一套逻辑和数据，输出为 UTF-8。
 
@@ -31,7 +31,7 @@ cmd 下可直接写全路径：
 WuWaCli status | switch cn|global | migrate [--initial cn|global] | repair | restore
 WuWaCli gacha status | scan | sync-link <url> | import <json> | export <uid|all> <path>
 WuWaCli account [--cached] [--index N]
-WuWaCli resources status|verify|plan|download|predownload|apply|update [选项]
+WuWaCli resources status|verify|plan|download|predownload|apply|update|delete [选项]
 ```
 
 | 命令 | 作用 | 是否写磁盘 |
@@ -43,7 +43,7 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update [选项]
 | `restore` | 退回整理前的两个普通目录 | 是 |
 | `gacha` | 抽卡档案查看 / 同步 / 导入导出 | 视子命令 |
 | `account` | 实时账号数据或缓存快照 | 否 |
-| `resources` | 官方资源通道状态 / 完整性校验 / 下载 / 预下载 / 增量应用 / 一键更新 | 视子命令 |
+| `resources` | 官方资源通道状态 / 完整性校验 / 下载 / 预下载 / 增量应用 / 一键更新 / 删除档位资源 | 视子命令 |
 
 ---
 
@@ -120,15 +120,16 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update [选项]
 | `predownload` | 把下一大版本的分包缓存到游戏本体 `launcherDownload/<分包>/<版本>`（官方同款路径） |
 | `apply` | 用 `hpatchz.exe` 应用分组差分、逐文件校验官方 MD5、删除旧文件、登记新版本 |
 | `update` | **一键更新**：重新读取 index.json → 备齐全部分包 → 正式版开放后自动应用；版本不硬编码 |
+| `delete` | 删除指定档位（SD / HD / UHD）的资源：内容目录、该档位可选/视频资源、预下载缓存与版本登记；需 `--tier` |
 
 ### 参数
 
 | 参数 | 说明 |
 | --- | --- |
 | `--region cn\|global` | 指定区服；省略时取当前活动区服，无活动区服则默认 `cn` |
-| `--tier uhd\|hd\|sd` | 指定档位；`plan` / `download` 省略时默认 `uhd` |
+| `--tier uhd\|hd\|sd` | 指定档位；`plan` / `download` 省略时默认 `uhd`，`delete` 必须显式指定 |
 | `--force-md5` | 在文件大小之外再校验 MD5（深度复核，耗时较长） |
-| `--dry-run` | 演练模式，只打印不落盘（对 `download` 有效） |
+| `--dry-run` | 演练模式，只打印不落盘（对 `download` / `predownload` / `apply` / `update` / `delete` 有效） |
 | `--allow-untested` | 允许国际服的实验性档位；国际服官方仅验证 HD，下载 UHD/SD 必须显式加上 |
 | `--cache-root <目录>` | `predownload` / `apply` 改用隔离缓存；默认（省略）写官方同款 `launcherDownload` |
 | `--from-version <版本>` | 显式指定增量起点版本，不自动推断 |
@@ -137,7 +138,7 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update [选项]
 
 `--region` 也可以直接写成位置参数，例如 `resources status cn` 等价于 `resources status --region cn`。
 
-参数对所有子命令都能解析，但各子命令只使用与自己相关的部分：`--tier` 与 `--allow-untested` 只对 `plan` / `download` 生效，`--dry-run` 对 `download` / `predownload` / `apply` / `update` 生效，`--force-md5` 对 `verify` / `plan` / `download` / `apply` 生效，`--cache-root` / `--from-version` / `--packs` 用于 `predownload` / `apply` / `update`。
+参数对所有子命令都能解析，但各子命令只使用与自己相关的部分：`--tier` 与 `--allow-untested` 只对 `plan` / `download` 生效，`--dry-run` 对 `download` / `predownload` / `apply` / `update` / `delete` 生效，`--force-md5` 对 `verify` / `plan` / `download` / `apply` 生效，`--cache-root` / `--from-version` / `--packs` 用于 `predownload` / `apply` / `update`。
 
 **大版本自动适配**：`update` / `predownload` / `apply` 每次都重新读取官方 `index.json`，目标版本取自 `predownload.resourcePacks[*].version`、差分起点取自 `patchConfig[].version` 与本地登记，代码里不写死任何版本号。
 
@@ -175,6 +176,11 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update [选项]
 # 只应用增量更新（正式版本切换后才允许；--allow-unopened 仅演练）
 & 'E:\WuWa Switch\tools\WuWaCli.exe' resources apply --region cn --tier uhd --dry-run --allow-unopened
 & 'E:\WuWa Switch\tools\WuWaCli.exe' resources apply --region cn --tier uhd
+
+# 删除档位资源：先演练查看会删哪些目录/文件与可释放空间，再执行（不可恢复）
+& 'E:\WuWa Switch\tools\WuWaCli.exe' resources delete --region cn --tier uhd --dry-run
+& 'E:\WuWa Switch\tools\WuWaCli.exe' resources delete --region cn --tier uhd
+& 'E:\WuWa Switch\tools\WuWaCli.exe' resources delete --region global --tier sd
 ```
 
 `resources status` 示例输出：
@@ -253,7 +259,7 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update [选项]
 | `2` | 操作被阻止（切换类异常）、无账号会话、或实时查询失败且无缓存快照 |
 | `3` | 下载存在失败项；或实时查询失败但已显示缓存快照 |
 | `4` | `apply` 守卫：官方正式版本仍未切到预下载目标版本，拒绝应用 |
-| `5` | `apply` 检测到游戏 / 官方启动器 / 更新器仍在运行，拒绝应用 |
+| `5` | `apply` / `delete` 检测到游戏 / 官方启动器 / 更新器仍在运行，拒绝执行 |
 | `64` | 命令 / 子命令无法识别或参数不足，打印用法 |
 
 在 PowerShell 里可用 `$LASTEXITCODE` 判断，便于写脚本。
@@ -262,8 +268,8 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update [选项]
 
 ## 使用注意
 
-1. `switch`、`migrate`、`repair`、`restore`、`resources download` 与 `resources apply` 执行前，**先完全退出游戏与官方启动器**；工具会做进程检查并阻止危险操作。
+1. `switch`、`migrate`、`repair`、`restore`、`resources download`、`resources apply` 与 `resources delete` 执行前，**先完全退出游戏与官方启动器**；工具会做进程检查并阻止危险操作。
 2. 下载前确认磁盘空间充足；档位总体积可达数十 GiB。
 3. 官方通道不可达时 `resources` 会报错退出，界面则保留上一次校验结论，不会把已确认不完整的档位悄悄变成可用。
-4. 命令行同款功能都有界面入口（主界面右下角「更新」按钮打开「资源更新中心」），日常操作界面更方便；命令行适合脚本、`--force-md5` 深度复核和 `--dry-run` 演练。
+4. 命令行同款功能都有界面入口（主界面顶部「清理资源」打开档位删除窗口；右侧「预下载」图标打开预下载卡片；本地版本与官方不符时主按钮自动变为「更新到 X」执行增量更新），日常操作界面更方便；命令行适合脚本、`--force-md5` 深度复核和 `--dry-run` 演练。
 5. 更新链路完全不依赖官方启动器进程：工具自带 `tools\hpatchz.exe` 独立副本，直接读 `KRApp.conf` → `index.json` → 官方清单完成差分应用；只有账号会话仍需官方启动器曾登录过（只读）。

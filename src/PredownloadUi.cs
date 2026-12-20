@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Srv = WuWaSwitch.Region;
@@ -9,351 +13,838 @@ using Srv = WuWaSwitch.Region;
 namespace WuWaSwitch
 {
     /// <summary>
-    /// Predownload-only window. Updates are deliberately NOT offered here: they are driven
-    /// by the primary game-start button in MainForm. This window reads the official index
-    /// directly (no launcher process) and caches packs in the game's launcherDownload tree.
+    /// Minimal predownload window drawn as a modern borderless card: state, percent,
+    /// rounded progress bar with a moving sheen, elapsed time and throughput.
+    /// Region, tier, logs and extra actions stay removed; the main form selection is used.
     /// </summary>
     internal sealed class PredownloadForm : Form
     {
-        private readonly ManagerOptions _options;
-        private readonly ComboBox _regionBox = new ComboBox();
-        private readonly ComboBox _tierBox = new ComboBox();
-        private readonly TextBox _info = new TextBox();
-        private readonly Label _pathLabel = new Label();
-        private readonly Label _progress = new Label();
-        private readonly Button _start = new Button();
-        private readonly Button _close = new Button();
-        private OfficialIndex _index;
-        private bool _working;
-        private DateTime _lastProgressUtc = DateTime.MinValue;
-        private DateTime _lastSpeedUtc = DateTime.MinValue;
-        private long _lastSpeedBytes;
-        private double _bytesPerSecond;
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        private const int WM_NCLBUTTONDOWN = 0xA1;
+        private const int HTCAPTION = 0x2;
 
-        private static readonly Color Bg = Color.FromArgb(14, 20, 36);
-        private static readonly Color PanelColor = Color.FromArgb(22, 30, 50);
-        private static readonly Color TextColor = Color.FromArgb(230, 238, 250);
-        private static readonly Color Muted = Color.FromArgb(150, 165, 190);
-        private static readonly Color Accent = Color.FromArgb(102, 205, 235);
+        private const float DesignW = 470f;
+        private const float DesignH = 250f;
+        private const long PreviewTotal = 36400000000L;
+
+        private readonly ManagerOptions _options;
+        private readonly Srv _region;
+        private readonly string _tier;
+        private readonly float _scale;
+        private readonly float _w;
+        private readonly float _h;
+        private readonly Font _fontState;
+        private readonly Font _fontPercent;
+        private readonly Font _fontMeta;
+        private readonly Font _fontSmall;
+        private readonly Font _fontButton;
+        private readonly System.Windows.Forms.Timer _timer;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private double _lastFrame;
+
+        // Download state (worker writes through UI callbacks only).
+        private volatile bool _working;
+        private bool _previewMode;
+        private bool _suppressCloseConfirm;
+        private bool _finished;
+        private bool _success;
+        private bool _stateSuccess;
+        private string _stateText = "准备中";
+        private string _footerText = "正在读取官方清单…";
+        private DateTime _startedUtc = DateTime.MinValue;
+        private DateTime _finishedAtUtc = DateTime.MinValue;
+        private TimeSpan _previewElapsed;
+        private long _totalBytes;
+        private long _displayDoneBytes;
+        private double _targetFraction;
+        private double _displayFraction;
+        private double _speedBytesPerSec;
+        private long _previewDoneBytes;
+        private bool _preview;
+
+        // Speed sampling (guarded by _sync): a sliding window + monotonic total produces a
+        // steady throughput like the official launcher instead of jumping per file chunk.
+        private struct SpeedSample
+        {
+            public DateTime Time;
+            public long Bytes;
+        }
+        private readonly object _sync = new object();
+        private readonly Queue<SpeedSample> _speedSamples = new Queue<SpeedSample>();
+        private DateTime _lastSpeedSampleUtc = DateTime.MinValue;
+        private long _monotonicDone;
+        private double _smoothedBytesPerSec;
+        private DateTime _lastProgressPaintUtc = DateTime.MinValue;
+        private DateTime _lastUiProgressUtc = DateTime.MinValue;
+
+        // Interaction / animation.
+        private float _appear;
+        private float _closeHover;
+        private float _buttonHover;
+        private float _buttonPress;
+        private bool _hoverClose;
+        private bool _hoverButton;
+        private bool _pressClose;
+        private bool _pressButton;
+
+        private static readonly Color BgA = Color.FromArgb(21, 29, 50);
+        private static readonly Color BgB = Color.FromArgb(7, 11, 23);
+        private static readonly Color Track = Color.FromArgb(34, 44, 66);
+        private static readonly Color Accent = Color.FromArgb(86, 214, 240);
+        private static readonly Color Accent2 = Color.FromArgb(116, 150, 255);
+        private static readonly Color TextColor = Color.FromArgb(238, 243, 253);
+        private static readonly Color Muted = Color.FromArgb(140, 155, 180);
+
+        private static Font MakeFont(float pixels, FontStyle style, float scale)
+        {
+            try { return new Font("Microsoft YaHei UI", pixels * scale, style, GraphicsUnit.Pixel); }
+            catch { return new Font(FontFamily.GenericSansSerif, pixels * scale, style, GraphicsUnit.Pixel); }
+        }
+
+        private float S(float v) { return v * _scale; }
 
         public PredownloadForm(ManagerOptions options, Srv region, string tier)
         {
             _options = options;
-            Text = "预下载 · 官方资源通道";
-            BackColor = Bg;
-            ForeColor = TextColor;
-            Font = new Font("Microsoft YaHei UI", 9.5f);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(560, 424);
-            MaximizeBox = false;
-            MinimizeBox = false;
+            _region = region;
+            _tier = tier;
+            using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero))
+                _scale = Math.Max(1f, screen.DpiX / 96f);
+            _w = S(DesignW);
+            _h = S(DesignH);
+
+            _fontState = MakeFont(18f, FontStyle.Bold, _scale);
+            _fontPercent = MakeFont(28f, FontStyle.Bold, _scale);
+            _fontMeta = MakeFont(12.5f, FontStyle.Regular, _scale);
+            _fontSmall = MakeFont(11f, FontStyle.Regular, _scale);
+            _fontButton = MakeFont(12.5f, FontStyle.Bold, _scale);
+
+            Text = "预下载";
+            FormBorderStyle = FormBorderStyle.None;
+            // CenterParent is ignored by WinForms for modeless owned windows (they fall back
+            // to the top-left of the screen), so OnLoad places the card over the owner explicitly.
+            StartPosition = FormStartPosition.Manual;
+            ClientSize = new Size((int)Math.Round(_w), (int)Math.Round(_h));
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = BgB;
             ShowInTaskbar = false;
+            MinimizeBox = false;
+            MaximizeBox = false;
+            KeyPreview = true;
+            DoubleBuffered = true;
+            Opacity = 0.05;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
-            Label title = new Label();
-            title.Text = "预下载 · 官方资源通道";
-            title.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
-            title.ForeColor = TextColor;
-            title.Bounds = new Rectangle(20, 16, 520, 28);
-            Controls.Add(title);
+            _timer = new System.Windows.Forms.Timer();
+            _timer.Interval = 33;
+            _timer.Tick += OnTick;
+            _lastFrame = _clock.Elapsed.TotalSeconds;
 
-            Label note = new Label();
-            note.Text = "只备齐资源，不改写当前游戏文件；版本不符时主按钮自动变为「更新」。";
-            note.ForeColor = Accent;
-            note.Bounds = new Rectangle(20, 44, 520, 20);
-            Controls.Add(note);
-
-            Label regionLabel = MakeLabel("区服", 20, 72);
-            Controls.Add(regionLabel);
-            _regionBox.Bounds = new Rectangle(76, 68, 160, 26);
-            _regionBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            _regionBox.FlatStyle = FlatStyle.Flat;
-            _regionBox.BackColor = PanelColor;
-            _regionBox.ForeColor = TextColor;
-            _regionBox.Items.AddRange(new object[] { "国服", "国际服" });
-            _regionBox.SelectedIndex = region == Srv.China ? 0 : 1;
-            _regionBox.SelectedIndexChanged += delegate { StartStatusLoad(); };
-            Controls.Add(_regionBox);
-
-            Label tierLabel = MakeLabel("档位", 262, 72);
-            Controls.Add(tierLabel);
-            _tierBox.Bounds = new Rectangle(318, 68, 120, 26);
-            _tierBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            _tierBox.FlatStyle = FlatStyle.Flat;
-            _tierBox.BackColor = PanelColor;
-            _tierBox.ForeColor = TextColor;
-            _tierBox.Items.AddRange(new object[] { "UHD", "HD", "SD" });
-            _tierBox.SelectedIndex = tier == "hd" ? 1 : (tier == "sd" ? 2 : 0);
-            _tierBox.SelectedIndexChanged += delegate { StartStatusLoad(); };
-            Controls.Add(_tierBox);
-
-            _info.Bounds = new Rectangle(20, 104, 520, 160);
-            _info.Multiline = true;
-            _info.ReadOnly = true;
-            _info.ScrollBars = ScrollBars.Vertical;
-            _info.BackColor = PanelColor;
-            _info.ForeColor = TextColor;
-            _info.BorderStyle = BorderStyle.FixedSingle;
-            _info.Text = "正在读取官方配置…";
-            Controls.Add(_info);
-
-            _pathLabel.Bounds = new Rectangle(20, 270, 520, 40);
-            _pathLabel.ForeColor = Muted;
-            _pathLabel.Text = "预下载目录：读取中…";
-            Controls.Add(_pathLabel);
-
-            _progress.Bounds = new Rectangle(20, 314, 520, 22);
-            _progress.ForeColor = Accent;
-            _progress.Text = "";
-            Controls.Add(_progress);
-
-            _start.Text = "开始预下载";
-            _start.Bounds = new Rectangle(20, 348, 150, 36);
-            StyleButton(_start, true);
-            _start.Click += delegate { StartDownload(); };
-            Controls.Add(_start);
-
-            _close.Text = "关闭";
-            _close.Bounds = new Rectangle(450, 348, 90, 36);
-            StyleButton(_close, false);
-            _close.Click += delegate { Close(); };
-            Controls.Add(_close);
-
-            Shown += delegate { StartStatusLoad(); };
-            FormClosing += delegate
+            Shown += delegate
             {
-                if (_working)
-                    ModernMessageBox.Show(this, "任务仍在后台进行，关闭本窗口不会中断，但不再显示进度。", "任务进行中",
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                _lastFrame = _clock.Elapsed.TotalSeconds;
+                _timer.Start();
+                Start();
+            };
+            FormClosing += delegate(object sender, FormClosingEventArgs e)
+            {
+                if (_working && !_previewMode && !_suppressCloseConfirm)
+                {
+                    DialogResult r = ModernMessageBox.Show(this,
+                        "预下载仍在后台进行，关闭窗口不会中断下载，但不再显示进度。",
+                        "任务进行中", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (r != DialogResult.OK) e.Cancel = true;
+                }
             };
         }
 
-        private Label MakeLabel(string text, int x, int y)
+        protected override void OnLoad(EventArgs e)
         {
-            Label label = new Label();
-            label.Text = text;
-            label.ForeColor = Muted;
-            label.Bounds = new Rectangle(x, y, 60, 24);
-            return label;
-        }
-
-        private void StyleButton(Button button, bool primary)
-        {
-            button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 1;
-            button.FlatAppearance.BorderColor = primary ? Accent : Color.FromArgb(70, 85, 115);
-            button.BackColor = primary ? Color.FromArgb(28, 62, 82) : PanelColor;
-            button.ForeColor = primary ? Accent : Muted;
-            button.Font = new Font("Microsoft YaHei UI", 9.5f, primary ? FontStyle.Bold : FontStyle.Regular);
-        }
-
-        private Srv SelectedRegion() { return _regionBox.SelectedIndex == 0 ? Srv.China : Srv.Global; }
-        private string SelectedTier() { return _tierBox.SelectedIndex == 1 ? "hd" : (_tierBox.SelectedIndex == 2 ? "sd" : "uhd"); }
-
-        private void SetWorking(bool value)
-        {
-            _working = value;
-            _start.Enabled = !value;
-            _regionBox.Enabled = !value;
-            _tierBox.Enabled = !value;
-        }
-
-        private static string OfficialPredownloadDir(OfficialIndex index, string tier, string clientDir)
-        {
-            PackInfo pack;
-            string version = index.PredownloadPacks.TryGetValue(tier, out pack) ? pack.Version : "";
-            string root = ResourcePackPlanner.OfficialPredownloadRoot(clientDir);
-            return String.IsNullOrEmpty(version) ? Path.Combine(root, tier) : Path.Combine(root, tier, version);
-        }
-
-        private OfficialChannel ReadChannel(Srv region, string clientDir)
-        {
-            string appId = ResourcePackPlanner.LocalAppId(clientDir);
-            if (String.IsNullOrEmpty(appId)) appId = region == Srv.China ? "10003" : "50004";
-            return OfficialChannelReader.Read(_options.LauncherDir(region), appId);
-        }
-
-        private void StartStatusLoad()
-        {
-            if (_working) return;
-            Srv region = SelectedRegion();
-            string tier = SelectedTier();
-            SetInfo("正在读取" + Regions.DisplayName(region) + "官方配置…\r\n");
-            Thread worker = new Thread(delegate()
+            base.OnLoad(e);
+            using (GraphicsPath path = Draw.RoundRect(0f, 0f, _w, _h, S(20f)))
+                Region = new System.Drawing.Region(path);
+            if (!_previewMode && Owner != null)
             {
-                try
-                {
-                    string clientDir = ResourcePackPlanner.ResolveClientDir(_options, region);
-                    OfficialChannel channel = ReadChannel(region, clientDir);
-                    OfficialIndex index = ResourcePackPlanner.FetchIndex(channel);
-                    List<string> packs = IncrementalApplyPlanner.BundlePacks(clientDir, tier);
-                    string cache = OfficialPredownloadDir(index, tier, clientDir);
-                    PackInfo pre = null;
-                    index.PredownloadPacks.TryGetValue(tier, out pre);
-                    PackInfo live = index.Pack(tier);
-                    string officialVersion = live == null ? "未知" : live.Version;
-                    string targetVersion = pre == null ? "未开放" : pre.Version;
-                    string localVersion = ResourcePackPlanner.LocalBundleVersion(clientDir, tier);
-                    if (String.IsNullOrEmpty(localVersion)) localVersion = "未登记";
-                    string hint = !index.HasPredownload
-                        ? "官方当前没有开放预下载，正式版本 " + officialVersion + " 已是最新。"
-                        : "发现 " + targetVersion + " 预下载（正式版 " + officialVersion +
-                          "）。点「开始预下载」只备齐资源；版本不符时主按钮自动变为「更新」。";
-                    string text =
-                        "[" + Regions.DisplayName(region) + "] 官方资源通道（版本自动适配）\r\n" +
-                        "CDN: " + index.CdnUrl + "\r\n" +
-                        "本地版本: " + localVersion + "；正式版本: " + officialVersion + "；预下载目标: " + targetVersion + "\r\n" +
-                        "待备份分包: " + String.Join(" + ", packs.ToArray()) + "\r\n" +
-                        "预下载开关: " + index.PredownloadSwitch + "；当前预下载: " + (index.HasPredownload ? "已开放" : "未开放") + "\r\n\r\n" +
-                        hint + "\r\n\r\n" +
-                        "本工具直接读取官方 index.json，不依赖官方启动器进程；所有缓存固定写入游戏本体 launcherDownload。";
-                    BeginInvoke(new Action(delegate
-                    {
-                        _index = index;
-                        _pathLabel.Text = "预下载目录：" + cache +
-                            "\r\n（游戏本体 launcherDownload 官方同款路径）";
-                        SetInfo(text);
-                        SetProgress("");
-                        // Opening this window from the main button starts immediately.
-                        if (index.HasPredownload) StartDownload();
-                    }));
-                }
-                catch (Exception ex)
-                {
-                    BeginInvoke(new Action(delegate
-                    {
-                        _index = null;
-                        SetInfo("读取官方配置失败：" + ex.Message);
-                        _pathLabel.Text = "预下载目录：不可用";
-                    }));
-                }
-            });
-            worker.IsBackground = true;
-            worker.Start();
-        }
-
-        private void StartDownload()
-        {
-            if (_working) return;
-            if (_index == null) { SetProgress("官方配置尚未读取完成，请稍候…"); return; }
-            if (!_index.HasPredownload)
-            {
-                ModernMessageBox.Show(this, "官方当前没有开放预下载（index.json 的 predownload 段为空或开关未开启）。\n\n正式版本已是最新，无需预下载。",
-                    "预下载未开放", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                Rectangle area = Screen.FromControl(Owner).WorkingArea;
+                int x = Owner.Left + (Owner.Width - Width) / 2;
+                int y = Owner.Top + (Owner.Height - Height) / 2;
+                x = Math.Max(area.Left, Math.Min(x, area.Right - Width));
+                y = Math.Max(area.Top, Math.Min(y, area.Bottom - Height));
+                Location = new Point(x, y);
             }
-            Srv region = SelectedRegion();
-            string tier = SelectedTier();
-            OfficialIndex index = _index;
-            SetWorking(true);
-            SetProgress("正在读取官方清单并校验本地缓存…");
-            Thread worker = new Thread(delegate() { RunPredownload(index, region, tier); });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { _timer.Stop(); _timer.Dispose(); } catch { }
+                _fontState.Dispose();
+                _fontPercent.Dispose();
+                _fontMeta.Dispose();
+                _fontSmall.Dispose();
+                _fontButton.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        private RectangleF CloseRect()
+        {
+            return new RectangleF(_w - S(46f), S(16f), S(28f), S(28f));
+        }
+
+        private RectangleF ButtonRect()
+        {
+            return new RectangleF(_w - S(122f), _h - S(50f), S(94f), S(34f));
+        }
+
+        private void RequestClose()
+        {
+            Close();
+        }
+
+        /// <summary>Closes without the "still downloading" confirmation (used when the main window exits).</summary>
+        public void CloseWithoutPrompt()
+        {
+            _suppressCloseConfirm = true;
+            Close();
+        }
+
+        // ---- interaction -------------------------------------------------------------
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool overClose = CloseRect().Contains(e.Location);
+            bool overButton = ButtonRect().Contains(e.Location);
+            if (overClose != _hoverClose || overButton != _hoverButton)
+            {
+                _hoverClose = overClose;
+                _hoverButton = overButton;
+                Cursor = (overClose || overButton) ? Cursors.Hand : Cursors.Default;
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            _hoverClose = false;
+            _hoverButton = false;
+            _pressClose = false;
+            _pressButton = false;
+            Cursor = Cursors.Default;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (CloseRect().Contains(e.Location)) { _pressClose = true; return; }
+            if (ButtonRect().Contains(e.Location)) { _pressButton = true; return; }
+            // Drag the borderless card by its background.
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            bool close = _pressClose && CloseRect().Contains(e.Location);
+            bool button = _pressButton && ButtonRect().Contains(e.Location);
+            _pressClose = false;
+            _pressButton = false;
+            if (close || button) RequestClose();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape) { RequestClose(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Enter && _finished) { RequestClose(); e.Handled = true; }
+        }
+
+        // ---- preview -----------------------------------------------------------------
+
+        /// <summary>Renders a mock download card straight to PNG for preview screenshots.</summary>
+        public static void Preview(string path, int percent)
+        {
+            percent = Math.Max(0, Math.Min(100, percent));
+            using (PredownloadForm form = new PredownloadForm(ManagerOptions.Defaults(), Srv.Global, "uhd"))
+            {
+                form._previewMode = true;
+                form._preview = true;
+                form._working = percent < 100;
+                form._finished = percent >= 100;
+                form._success = percent >= 100;
+                form._stateSuccess = percent >= 100;
+                form._stateText = percent >= 100 ? "下载完成" : "下载中";
+                form._footerText = percent >= 100
+                    ? "预下载已备齐，版本更新时直接使用本地缓存"
+                    : "缓存写入游戏本体 launcherDownload";
+                form._totalBytes = PreviewTotal;
+                form._previewDoneBytes = (long)(PreviewTotal * percent / 100d);
+                form._displayDoneBytes = form._previewDoneBytes;
+                form._targetFraction = percent / 100d;
+                form._displayFraction = form._targetFraction;
+                form._speedBytesPerSec = 45.4 * 1024 * 1024;
+                form._previewElapsed = new TimeSpan(0, 8, 52);
+
+                int width = (int)Math.Round(form._w), height = (int)Math.Round(form._h);
+                using (Bitmap bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(bitmap))
+                    {
+                        g.Clear(Color.Transparent);
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                        using (GraphicsPath clip = Draw.RoundRect(0f, 0f, width, height, form.S(20f)))
+                            g.SetClip(clip);
+                        form.Render(g, 2.4);
+                    }
+                    bitmap.Save(path, ImageFormat.Png);
+                }
+            }
+        }
+
+        // ---- download worker ---------------------------------------------------------
+
+        private void Start()
+        {
+            if (_previewMode) return;
+            if (_working) return;
+            _working = true;
+            _startedUtc = DateTime.UtcNow;
+            Thread worker = new Thread(RunPredownload);
             worker.IsBackground = true;
+            worker.Name = "WuWaSwitch.Predownload";
             worker.Start();
         }
 
-        private sealed class PackStats
+        private void Ui(Action action)
         {
-            public int Downloaded, Skipped, Failed;
-            public long Bytes;
-            public string Roots = "";
+            if (IsDisposed || !IsHandleCreated) return;
+            try { BeginInvoke(action); }
+            catch { }
         }
 
-        private PackStats DownloadPacks(OfficialIndex index, Srv region, string clientDir, List<string> packs)
+        private void SetState(string text)
         {
-            PackStats stats = new PackStats();
-            foreach (string pack in packs)
+            Ui(delegate { _stateText = text; Invalidate(); });
+        }
+
+        private void SetFooter(string text)
+        {
+            Ui(delegate { _footerText = text; Invalidate(); });
+        }
+
+        private void SetProgress(long done, long total)
+        {
+            DateTime now = DateTime.UtcNow;
+            double speed;
+            long paintDone;
+            lock (_sync)
             {
-                ResourcePlan plan = ResourcePackPlanner.BuildPredownloadPack(index, region, pack, clientDir, null, null, null,
-                    false, delegate(string stage) { SetProgress("[" + pack + "] " + stage); });
-                string planPath = Path.Combine(plan.RootDir, "wuwa-switch-plan.json");
-                string label = "[" + pack + "] " + plan.FromVersion + " → " + plan.Version + "，" +
-                    plan.FileCount + " 项 / " + ResourcePackDownloader.FormatBytes(plan.TotalBytes);
-                string packName = pack;
-                BeginInvoke(new Action(delegate { SetInfo("预下载计划：" + label + "\r\n计划文件：" + planPath); }));
-                if (plan.Items.Count == 0)
+                // Progress must be monotonic: parallel file hand-offs used to make the byte
+                // counter dip for a moment, which collapsed the sampled speed.
+                if (done < _monotonicDone) done = _monotonicDone;
+                else _monotonicDone = done;
+                bool due = _lastSpeedSampleUtc == DateTime.MinValue ||
+                    (now - _lastSpeedSampleUtc).TotalMilliseconds >= 150 ||
+                    (total > 0 && done >= total);
+                if (due)
                 {
-                    SetProgress("[" + pack + "] 缓存已完整（" + plan.FileCount + " 项），无需重新下载");
-                    continue;
-                }
-                ResourcePackDownloader.WritePlanFile(plan, planPath);
-                stats.Roots += (stats.Roots.Length > 0 ? "；" : "") + plan.RootDir;
-                SetProgress("[" + pack + "] 缓存校验完成，开始下载 " + plan.Items.Count + " 项 / " +
-                    ResourcePackDownloader.FormatBytes(plan.TotalBytes) + "…正在连接官方 CDN");
-                _lastSpeedUtc = DateTime.MinValue;
-                ResourceDownloadResult result = ResourcePackDownloader.Execute(plan, false,
-                    delegate(string line) { SetProgress("[" + pack + "] " + line.Trim()); },
-                    delegate(long done, long total, int items, int all)
+                    _speedSamples.Enqueue(new SpeedSample { Time = now, Bytes = done });
+                    _lastSpeedSampleUtc = now;
+                    while (_speedSamples.Count > 2 && (now - _speedSamples.Peek().Time).TotalSeconds > 1.8)
+                        _speedSamples.Dequeue();
+                    if (_speedSamples.Count >= 2)
                     {
-                        DateTime now = DateTime.UtcNow;
-                        if (_lastSpeedUtc != DateTime.MinValue)
+                        SpeedSample first = _speedSamples.Peek();
+                        double span = (now - first.Time).TotalSeconds;
+                        if (span >= 0.45)
                         {
-                            double seconds = (now - _lastSpeedUtc).TotalSeconds;
-                            if (seconds > 0.12)
-                            {
-                                double instant = (done - _lastSpeedBytes) / seconds;
-                                _bytesPerSecond = _bytesPerSecond <= 0 ? instant : _bytesPerSecond * 0.65 + instant * 0.35;
-                                _lastSpeedUtc = now;
-                                _lastSpeedBytes = done;
-                            }
+                            double instant = (done - first.Bytes) / span;
+                            if (instant < 0) instant = 0;
+                            // Sliding ~1.8 s window plus light smoothing gives the steady
+                            // reading of the official launcher instead of per-chunk spikes.
+                            _smoothedBytesPerSec = _smoothedBytesPerSec <= 0
+                                ? instant
+                                : _smoothedBytesPerSec * 0.7 + instant * 0.3;
                         }
-                        else { _lastSpeedUtc = now; _lastSpeedBytes = done; }
-                        if ((now - _lastProgressUtc).TotalMilliseconds < 200) return;
-                        _lastProgressUtc = now;
-                        string speed = _bytesPerSecond <= 0 ? "--" : ResourcePackDownloader.FormatBytes((long)_bytesPerSecond) + "/s";
-                        SetProgress(packName + "：已下载 " + ResourcePackDownloader.FormatBytes(done) + " / " +
-                            ResourcePackDownloader.FormatBytes(total) + "  ·  " + items + "/" + all + " 项  ·  " + speed);
-                    });
-                stats.Downloaded += result.Downloaded;
-                stats.Skipped += result.Skipped;
-                stats.Failed += result.Failed;
-                stats.Bytes += result.Bytes;
+                    }
+                }
+                speed = _smoothedBytesPerSec;
+                paintDone = done;
+                if ((now - _lastProgressPaintUtc).TotalMilliseconds < 100) return;
+                _lastProgressPaintUtc = now;
             }
-            return stats;
+            double fraction = total > 0 ? Math.Min(1d, (double)done / total) : 0d;
+            Ui(delegate
+            {
+                if (done > _previewDoneBytes) _previewDoneBytes = done;
+                if (fraction > _targetFraction) _targetFraction = fraction;
+                if (paintDone > _displayDoneBytes) _displayDoneBytes = paintDone;
+                _speedBytesPerSec = speed;
+                _totalBytes = total;
+                _lastUiProgressUtc = DateTime.UtcNow;
+                Invalidate();
+            });
         }
 
-        private void RunPredownload(OfficialIndex index, Srv region, string tier)
+        private static void WriteMarker(ResourcePlan plan, bool complete)
+        {
+            string marker = Path.Combine(plan.RootDir, "wuwa-switch-complete.json");
+            try
+            {
+                if (complete)
+                {
+                    Directory.CreateDirectory(plan.RootDir);
+                    File.WriteAllText(marker,
+                        "{\"schema\":\"wuwa-switch-predownload-complete\",\"version\":\"" + plan.Version + "\",\"pack\":\"" +
+                        plan.Tier + "\",\"finishedAt\":\"" + DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz") + "\"}");
+                }
+                else if (File.Exists(marker)) File.Delete(marker);
+            }
+            catch { }
+        }
+
+        private void Finish(bool success, string message)
+        {
+            Ui(delegate
+            {
+                if (IsDisposed) return;
+                _working = false;
+                _finished = true;
+                _success = success;
+                _stateSuccess = success;
+                _stateText = success ? "下载完成" : "下载未完成";
+                _footerText = success ? "预下载已备齐，版本更新时直接使用本地缓存"
+                    : "下载未完成，可重新打开预下载窗口续传";
+                _finishedAtUtc = DateTime.UtcNow;
+                if (success)
+                {
+                    _targetFraction = 1d;
+                    _displayFraction = 1d;
+                }
+                Invalidate();
+                if (!success && !String.IsNullOrEmpty(message) && Visible)
+                    ModernMessageBox.Show(this, message, "预下载未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            });
+        }
+
+        private void RunPredownload()
         {
             try
             {
-                string clientDir = ResourcePackPlanner.ResolveClientDir(_options, region);
-                List<string> packs = IncrementalApplyPlanner.BundlePacks(clientDir, tier);
-                PackStats stats = DownloadPacks(index, region, clientDir, packs);
-                Finish("预下载完成：成功 " + stats.Downloaded + "，跳过 " + stats.Skipped + "，失败 " + stats.Failed +
-                    "，共 " + ResourcePackDownloader.FormatBytes(stats.Bytes) + "。\r\n分包：" + String.Join(" + ", packs.ToArray()) +
-                    "\r\n预下载目录：" + stats.Roots +
-                    "\r\n只写预下载目录，不改动当前游戏文件；版本不符时主按钮自动变为「更新」。", stats.Failed == 0);
+                SetState("准备中");
+                SetFooter("正在读取官方清单并校验本地缓存…");
+                string clientDir = ResourcePackPlanner.ResolveClientDir(_options, _region);
+                string appId = ResourcePackPlanner.LocalAppId(clientDir);
+                if (String.IsNullOrEmpty(appId)) appId = _region == Srv.China ? "10003" : "50004";
+                OfficialChannel channel = OfficialChannelReader.Read(_options.LauncherDir(_region), appId);
+                OfficialIndex index = ResourcePackPlanner.FetchIndex(channel);
+                if (!index.HasPredownload)
+                    throw new SwitchException("官方当前没有开放预下载，正式版本已是最新。");
+
+                List<string> packNames = IncrementalApplyPlanner.BundlePacks(clientDir, _tier);
+                List<ResourcePlan> plans = new List<ResourcePlan>();
+                long totalBytes = 0;
+                int totalItems = 0;
+                foreach (string pack in packNames)
+                {
+                    string packCopy = pack;
+                    ResourcePlan plan = ResourcePackPlanner.BuildPredownloadPack(index, _region, pack, clientDir, null, null, null,
+                        false, delegate(string stage) { SetFooter("[" + packCopy + "] " + stage); });
+                    plans.Add(plan);
+                    totalBytes += plan.TotalBytes;
+                    totalItems += plan.Items.Count;
+                }
+
+                if (totalItems == 0)
+                {
+                    foreach (ResourcePlan plan in plans) WriteMarker(plan, true);
+                    Ui(delegate
+                    {
+                        _totalBytes = 0;
+                        _displayDoneBytes = 0;
+                        _targetFraction = 1d;
+                        _displayFraction = 1d;
+                        _speedBytesPerSec = 0;
+                        _stateText = "下载完成";
+                        _stateSuccess = true;
+                        _success = true;
+                    });
+                    Finish(true, "");
+                    return;
+                }
+
+                lock (_sync)
+                {
+                    _speedSamples.Clear();
+                    _lastSpeedSampleUtc = DateTime.MinValue;
+                    _monotonicDone = 0;
+                    _smoothedBytesPerSec = 0;
+                    _speedBytesPerSec = 0;
+                    _lastProgressPaintUtc = DateTime.MinValue;
+                    _lastUiProgressUtc = DateTime.MinValue;
+                }
+                SetState("下载中");
+                SetFooter("正在下载 " + totalItems + " 项 / " + ResourcePackDownloader.FormatBytes(totalBytes));
+                _startedUtc = DateTime.UtcNow;
+
+                int downloaded = 0, skipped = 0, failed = 0;
+                long baseDone = 0;
+                int baseItems = 0;
+                foreach (ResourcePlan plan in plans)
+                {
+                    if (plan.Items.Count > 0)
+                    {
+                        string planPath = Path.Combine(plan.RootDir, "wuwa-switch-plan.json");
+                        ResourcePackDownloader.WritePlanFile(plan, planPath);
+                        long planBase = baseDone;
+                        int itemBase = baseItems;
+                        int planItems = plan.Items.Count;
+                        ResourceDownloadResult result = ResourcePackDownloader.Execute(plan, false, null,
+                            delegate(long done, long total, int items, int all)
+                            {
+                                SetProgress(planBase + done, totalBytes);
+                            });
+                        downloaded += result.Downloaded;
+                        skipped += result.Skipped;
+                        failed += result.Failed;
+                        baseDone += plan.TotalBytes;
+                        baseItems += planItems;
+                        WriteMarker(plan, result.Failed == 0);
+                    }
+                    else
+                    {
+                        skipped += plan.FileCount;
+                        WriteMarker(plan, true);
+                    }
+                }
+                SetProgress(totalBytes, totalBytes);
+                Finish(failed == 0,
+                    "预下载存在失败项：下载 " + downloaded + " 项，跳过 " + skipped + "，失败 " + failed +
+                    "，共 " + ResourcePackDownloader.FormatBytes(totalBytes) + "。可重新打开预下载窗口续传。");
             }
             catch (Exception ex)
             {
-                Finish("预下载未完成：" + ex.Message, false);
+                Finish(false, "预下载未完成：" + ex.Message);
             }
         }
 
-        private void Finish(string message, bool success)
+        // ---- drawing / animation -----------------------------------------------------
+
+        private void OnTick(object sender, EventArgs e)
         {
-            BeginInvoke(new Action(delegate
+            double now = _clock.Elapsed.TotalSeconds;
+            float dt = (float)Math.Min(0.1, Math.Max(0.001, now - _lastFrame));
+            _lastFrame = now;
+            float ease = Math.Min(1f, dt * 14f);
+            bool dirty = false;
+            if (_appear < 0.999f)
             {
-                if (IsDisposed) return;
-                SetWorking(false);
-                SetProgress(message.Replace("\r\n", " "));
-                ModernMessageBox.Show(this, message, success ? "预下载完成" : "预下载未完成",
-                    MessageBoxButtons.OK, success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
-            }));
+                _appear += (1f - _appear) * Math.Min(1f, dt * 12f);
+                if (_appear > 0.999f) _appear = 1f;
+                Opacity = 0.12 + 0.88 * _appear;
+                dirty = true;
+            }
+            if (Math.Abs(_displayFraction - _targetFraction) > 0.0004f)
+            {
+                _displayFraction += (_targetFraction - _displayFraction) * Math.Min(1f, dt * 7f);
+                dirty = true;
+            }
+            else _displayFraction = _targetFraction;
+
+            float closeTarget = _hoverClose ? 1f : 0f;
+            if (Math.Abs(closeTarget - _closeHover) > 0.002f) { _closeHover += (closeTarget - _closeHover) * ease; dirty = true; }
+            float buttonTarget = _hoverButton ? 1f : 0f;
+            if (Math.Abs(buttonTarget - _buttonHover) > 0.002f) { _buttonHover += (buttonTarget - _buttonHover) * ease; dirty = true; }
+            float pressTarget = _pressButton ? 1f : 0f;
+            if (Math.Abs(pressTarget - _buttonPress) > 0.002f) { _buttonPress += (pressTarget - _buttonPress) * ease; dirty = true; }
+            // A stalled CDN must not keep showing a stale speed / ETA.
+            if (_working && _lastUiProgressUtc != DateTime.MinValue &&
+                (DateTime.UtcNow - _lastUiProgressUtc).TotalSeconds > 2.4 && _speedBytesPerSec > 0)
+            {
+                _speedBytesPerSec = 0;
+                lock (_sync)
+                {
+                    _smoothedBytesPerSec = 0;
+                    _speedSamples.Clear();
+                    _lastSpeedSampleUtc = DateTime.MinValue;
+                }
+                dirty = true;
+            }
+            if (_working) dirty = true;
+            if (dirty) Invalidate();
         }
 
-        private void SetInfo(string text)
+        protected override void OnPaintBackground(PaintEventArgs e)
         {
-            if (IsDisposed || !IsHandleCreated) return;
-            try { BeginInvoke(new Action(delegate { if (!IsDisposed) _info.Text = text; })); }
-            catch { }
+            // Fully custom painted to avoid a light flash on the borderless card.
         }
 
-        private void SetProgress(string text)
+        protected override void OnPaint(PaintEventArgs e)
         {
-            if (IsDisposed || !IsHandleCreated) return;
-            try { BeginInvoke(new Action(delegate { if (!IsDisposed) _progress.Text = text; })); }
-            catch { }
+            Render(e.Graphics, _clock.Elapsed.TotalSeconds);
+        }
+
+        private TimeSpan ElapsedNow()
+        {
+            if (_preview) return _previewElapsed;
+            if (_startedUtc == DateTime.MinValue) return TimeSpan.Zero;
+            DateTime end = _finishedAtUtc != DateTime.MinValue ? _finishedAtUtc : DateTime.UtcNow;
+            return end - _startedUtc;
+        }
+
+        private static string FormatElapsed(TimeSpan value)
+        {
+            if (value < TimeSpan.Zero) value = TimeSpan.Zero;
+            return ((int)value.TotalHours).ToString("00", System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                value.Minutes.ToString("00", System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                value.Seconds.ToString("00", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        private void Render(Graphics g, double now)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            Color accent = _groundedAccent();
+            RectangleF frame = new RectangleF(0f, 0f, _w, _h);
+
+            using (LinearGradientBrush bg = new LinearGradientBrush(frame, BgA, BgB, 102f))
+                g.FillRectangle(bg, frame);
+            Draw.FillGlow(g, _w * 0.72f, -_h * 0.14f, _w * 0.58f, accent, 44);
+            Draw.FillGlow(g, _w * 0.06f, _h * 1.02f, _w * 0.42f, Accent2, 16);
+
+            using (LinearGradientBrush top = new LinearGradientBrush(new RectangleF(0f, 0f, _w, S(3f)),
+                Palette.Alpha(accent, 238), Palette.Alpha(Accent2, 46), 0f))
+                g.FillRectangle(top, 0f, 0f, _w, S(3f));
+            Draw.StrokeRounded(g, new RectangleF(0.6f, 0.6f, _w - 1.2f, _h - 1.2f), S(20f), Palette.Alpha(accent, 96), 1.1f);
+
+            // Badge: download glyph while working, green check when complete.
+            RectangleF badge = new RectangleF(S(28f), S(24f), S(38f), S(38f));
+            float bx = badge.X + badge.Width / 2f, by = badge.Y + badge.Height / 2f;
+            Draw.FillGlow(g, bx, by, S(34f), accent, 48);
+            Draw.FillRounded(g, badge, S(19f), Palette.Alpha(accent, 30));
+            Draw.StrokeRounded(g, badge, S(19f), Palette.Alpha(accent, 150), 1.15f);
+            if (_working)
+            {
+                using (Pen spin = new Pen(Palette.Alpha(accent, 165), S(1.8f)))
+                {
+                    spin.StartCap = LineCap.Round; spin.EndCap = LineCap.Round;
+                    RectangleF arcRect = RectangleF.Inflate(badge, S(3.5f), S(3.5f));
+                    float start = (float)((now * 170.0) % 360.0);
+                    g.DrawArc(spin, arcRect, start, 92f);
+                }
+                DrawDownloadGlyph(g, bx, by, S(1f), Palette.Mix(accent, Color.White, 0.35f));
+            }
+            else if (_success)
+            {
+                using (Pen check = new Pen(Palette.Success, S(2.6f)))
+                {
+                    check.StartCap = LineCap.Round; check.EndCap = LineCap.Round; check.LineJoin = LineJoin.Round;
+                    g.DrawLines(check, new PointF[]
+                    {
+                        new PointF(bx - S(8f), by + S(1f)),
+                        new PointF(bx - S(2.5f), by + S(6.5f)),
+                        new PointF(bx + S(8.5f), by - S(6f))
+                    });
+                }
+            }
+            else
+            {
+                using (Pen cross = new Pen(Palette.Danger, S(2.4f)))
+                {
+                    cross.StartCap = LineCap.Round; cross.EndCap = LineCap.Round;
+                    g.DrawLine(cross, bx - S(6f), by - S(6f), bx + S(6f), by + S(6f));
+                    g.DrawLine(cross, bx + S(6f), by - S(6f), bx - S(6f), by + S(6f));
+                }
+            }
+
+            // State title + big percentage.
+            using (SolidBrush stateBrush = new SolidBrush(_stateSuccess ? Palette.Success : TextColor))
+                g.DrawString(_stateText, _fontState, stateBrush, S(78f), S(26f), StringFormat.GenericTypographic);
+            string percentText = (_displayFraction * 100d).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "%";
+            using (SolidBrush percentBrush = new SolidBrush(accent))
+            using (StringFormat far = new StringFormat(StringFormat.GenericTypographic))
+            {
+                far.Alignment = StringAlignment.Far;
+                far.LineAlignment = StringAlignment.Center;
+                g.DrawString(percentText, _fontPercent, percentBrush, new RectangleF(0f, S(16f), _w - S(54f), S(46f)), far);
+            }
+
+            // Top-right close glyph.
+            RectangleF close = CloseRect();
+            if (_closeHover > 0.01f)
+                Draw.FillRounded(g, close, S(14f), Palette.Alpha(Palette.Danger, (int)(34f + _closeHover * 70f)));
+            Color cc = Palette.Mix(Muted, Palette.Danger, _closeHover * 0.85f);
+            float cx = close.X + close.Width / 2f, cy = close.Y + close.Height / 2f;
+            using (Pen pen = new Pen(cc, S(1.55f)))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                g.DrawLine(pen, cx - S(4.6f), cy - S(4.6f), cx + S(4.6f), cy + S(4.6f));
+                g.DrawLine(pen, cx + S(4.6f), cy - S(4.6f), cx - S(4.6f), cy + S(4.6f));
+            }
+
+            // Rounded progress track with gradient fill + moving sheen while downloading.
+            RectangleF track = new RectangleF(S(28f), S(84f), _w - S(56f), S(8f));
+            Draw.FillRounded(g, track, S(4f), Track);
+            float fraction = (float)Math.Max(0d, Math.Min(1d, _displayFraction));
+            using (GraphicsPath clip = Draw.RoundRect(track, S(4f)))
+            {
+                GraphicsState saved = g.Save();
+                g.SetClip(clip, CombineMode.Intersect);
+                float fillW = track.Width * fraction;
+                if (fillW > 0.5f)
+                {
+                    using (LinearGradientBrush fill = new LinearGradientBrush(
+                        new RectangleF(track.X, track.Y, Math.Max(fillW, S(8f)), track.Height), accent, Accent2, 0f))
+                        g.FillRectangle(fill, track.X, track.Y, fillW, track.Height);
+                    // Soft highlight along the top of the filled portion.
+                    using (LinearGradientBrush gloss = new LinearGradientBrush(track, Color.FromArgb(80, 255, 255, 255),
+                        Color.FromArgb(0, 255, 255, 255), 90f))
+                        g.FillRectangle(gloss, track.X, track.Y + track.Height * 0.45f, fillW, track.Height * 0.55f);
+                }
+                if (_working)
+                {
+                    float sheenW = S(110f);
+                    float travel = track.Width + sheenW;
+                    float sx = track.X + (float)((now * 0.42) % 1.0) * travel - sheenW;
+                    if (fraction > 0f)
+                    {
+                        RectangleF band = new RectangleF(sx, track.Y, sheenW, track.Height);
+                        using (LinearGradientBrush sheen = new LinearGradientBrush(band,
+                            Color.FromArgb(0, 255, 255, 255), Color.FromArgb(85, 255, 255, 255), 0f))
+                        {
+                            sheen.SetSigmaBellShape(0.5f);
+                            g.FillRectangle(sheen, band.X, track.Y, Math.Min(band.Width, fillW),
+                                track.Height);
+                        }
+                    }
+                }
+                g.Restore(saved);
+            }
+            Draw.StrokeRounded(g, track, S(4f), Color.FromArgb(28, 36, 56), 1f);
+
+            // ETA row: estimated time remaining from the smoothed throughput.
+            float rowY = S(112f);
+            Color iconColor = Muted;
+            using (Pen cp = new Pen(iconColor, S(1.35f)))
+            {
+                RectangleF clock = new RectangleF(S(28f), rowY - S(1f), S(14f), S(14f));
+                g.DrawEllipse(cp, clock);
+                g.DrawLine(cp, clock.X + S(7f), clock.Y + S(3.2f), clock.X + S(7f), clock.Y + S(7f));
+                g.DrawLine(cp, clock.X + S(7f), clock.Y + S(7f), clock.X + S(10f), clock.Y + S(8.6f));
+            }
+            using (SolidBrush metaBrush = new SolidBrush(Muted))
+            using (SolidBrush valueBrush = new SolidBrush(Palette.TextSoft))
+            using (StringFormat typo = new StringFormat(StringFormat.GenericTypographic))
+            {
+                string etaText;
+                if (_finished)
+                    etaText = _success ? "预计剩余 00:00:00" : "下载未完成";
+                else etaText = _totalBytes > 0
+                    ? ResourcePackDownloader.FormatEta(Math.Max(0L, _totalBytes - _displayDoneBytes), _speedBytesPerSec)
+                    : "预计剩余 --:--:--";
+                g.DrawString(etaText, _fontMeta, valueBrush, S(50f), rowY - S(2f), typo);
+                // Speed + transferred bytes row.
+                float speedY = S(140f);
+                DrawDownloadGlyphSmall(g, S(32f), speedY + S(8f), S(1f), accent);
+                string speedText = _speedBytesPerSec > 0
+                    ? ResourcePackDownloader.FormatSpeed(_speedBytesPerSec)
+                    : "--";
+                float sx = S(50f);
+                g.DrawString(speedText, _fontMeta, valueBrush, sx, speedY, typo);
+                float speedW = g.MeasureString(speedText, _fontMeta, 1000, typo).Width;
+                string sizeText;
+                if (_totalBytes > 0)
+                    sizeText = "(" + ResourcePackDownloader.FormatSize(_displayDoneBytes) + " / " +
+                        ResourcePackDownloader.FormatSize(_totalBytes) + ")";
+                else sizeText = _finished && _success ? "(缓存已完整)" : "(0 B)";
+                g.DrawString(sizeText, _fontMeta, metaBrush, sx + speedW + S(6f), speedY, typo);
+            }
+
+            // Footer status + divider.
+            float dividerY = _h - S(58f);
+            using (Pen line = new Pen(Palette.Alpha(Palette.Faint, 110), 1f))
+                g.DrawLine(line, S(28f), dividerY, _w - S(28f), dividerY);
+            using (SolidBrush footBrush = new SolidBrush(Palette.Mix(Muted, TextColor, 0.12f)))
+            using (StringFormat footFmt = new StringFormat(StringFormat.GenericTypographic))
+            {
+                footFmt.Trimming = StringTrimming.EllipsisCharacter;
+                footFmt.FormatFlags |= StringFormatFlags.NoWrap;
+                RectangleF footRect = new RectangleF(S(28f), _h - S(42f), _w - S(160f), S(24f));
+                g.DrawString(_footerText ?? "", _fontSmall, footBrush, footRect, footFmt);
+            }
+
+            // Modern pill close/done button.
+            RectangleF button = ButtonRect();
+            float pressOffset = _buttonPress * S(1.2f);
+            RectangleF drawButton = new RectangleF(button.X, button.Y + pressOffset, button.Width, button.Height);
+            Color btnAccent = _success && _finished ? Palette.Success : accent;
+            using (GraphicsPath bp = Draw.RoundRect(drawButton, S(17f)))
+            {
+                using (LinearGradientBrush fill = new LinearGradientBrush(drawButton,
+                    Palette.Alpha(Palette.Mix(btnAccent, Color.White, 0.12f), (int)(44f + _buttonHover * 34f)),
+                    Palette.Alpha(btnAccent, (int)(22f + _buttonHover * 26f)), 90f))
+                    g.FillPath(fill, bp);
+                using (Pen border = new Pen(Palette.Alpha(btnAccent, (int)(120f + _buttonHover * 90f)), S(1.1f)))
+                    g.DrawPath(border, bp);
+                string label = _finished ? (_success ? "完成" : "关闭") : "关闭";
+                using (SolidBrush lb = new SolidBrush(Palette.Mix(btnAccent, Color.White, 0.55f + _buttonHover * 0.25f)))
+                using (StringFormat center = new StringFormat(StringFormat.GenericTypographic))
+                {
+                    center.Alignment = StringAlignment.Center;
+                    center.LineAlignment = StringAlignment.Center;
+                    g.DrawString(label, _fontButton, lb, drawButton, center);
+                }
+            }
+        }
+
+        private Color _groundedAccent()
+        {
+            if (_success && _finished) return Palette.Success;
+            if (_finished && !_success) return Palette.Danger;
+            return Accent;
+        }
+
+        private static void DrawDownloadGlyph(Graphics g, float cx, float cy, float s, Color color)
+        {
+            using (Pen pen = new Pen(color, 2.2f * s))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                g.DrawLine(pen, cx, cy - 8f * s, cx, cy + 3f * s);
+                g.DrawLines(pen, new PointF[]
+                {
+                    new PointF(cx - 4.6f * s, cy - 1.2f * s),
+                    new PointF(cx, cy + 3.4f * s),
+                    new PointF(cx + 4.6f * s, cy - 1.2f * s)
+                });
+                g.DrawLine(pen, cx - 6.5f * s, cy + 7.4f * s, cx + 6.5f * s, cy + 7.4f * s);
+            }
+        }
+
+        private static void DrawDownloadGlyphSmall(Graphics g, float cx, float cy, float s, Color color)
+        {
+            using (Pen pen = new Pen(color, 1.5f * s))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                g.DrawLine(pen, cx, cy - 5f * s, cx, cy + 2.4f * s);
+                g.DrawLines(pen, new PointF[]
+                {
+                    new PointF(cx - 2.9f * s, cy - 0.2f * s),
+                    new PointF(cx, cy + 2.7f * s),
+                    new PointF(cx + 2.9f * s, cy - 0.2f * s)
+                });
+                g.DrawLine(pen, cx - 4.2f * s, cy + 5.2f * s, cx + 4.2f * s, cy + 5.2f * s);
+            }
         }
     }
 }

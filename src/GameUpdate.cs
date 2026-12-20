@@ -163,7 +163,7 @@ namespace WuWaSwitch
                 }
             }
             else { _lastUtc = now; _lastBytes = done; }
-            string speed = _bytesPerSecond <= 0 ? "--" : ResourcePackDownloader.FormatBytes((long)_bytesPerSecond) + "/s";
+            string speed = _bytesPerSecond <= 0 ? "--" : ResourcePackDownloader.FormatSpeed(_bytesPerSecond);
             Ui(delegate
             {
                 _speed.Text = "速度：" + speed + "  ·  已下载 " + ResourcePackDownloader.FormatBytes(done) +
