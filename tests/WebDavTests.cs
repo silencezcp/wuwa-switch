@@ -14,6 +14,7 @@ internal sealed class FakeWebDavTransport : IWebDavTransport
     public string AuthUser = "";
     public string AuthPass = "";
     public int ForceStatus = 0; // when set, every request returns this status
+    public readonly HashSet<string> RootPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // existing roots that reject MKCOL with 403 (jianguoyun /dav/)
 
     public WebDavResponse Send(string method, string url, string username, string password, byte[] body, string contentType, int timeoutMs)
     {
@@ -23,11 +24,14 @@ internal sealed class FakeWebDavTransport : IWebDavTransport
         if (ForceStatus != 0) { r.StatusCode = ForceStatus; return r; }
         if (method == "PROPFIND")
         {
-            r.StatusCode = Collections.Contains(url) ? 207 : 404;
+            // The configured server root always exists (jianguoyun /dav/ answers 207).
+            r.StatusCode = Collections.Contains(url) || RootPaths.Contains(url) ? 207 : 404;
             return r;
         }
         if (method == "MKCOL")
         {
+            // Jianguoyun forbids MKCOL on reserved roots such as /dav/.
+            if (RootPaths.Contains(url)) { r.StatusCode = 403; return r; }
             if (Collections.Contains(url)) { r.StatusCode = 405; return r; }
             Collections.Add(url);
             r.StatusCode = 201;
@@ -161,6 +165,49 @@ internal static class WebDavTests
         finally { Cleanup(dir); }
     }
 
+    private static void TestJianguoyunRootNotCreated()
+    {
+        Console.WriteLine("WebDAV must not MKCOL the configured server root (jianguoyun /dav/)");
+        string dir = NewDir();
+        try
+        {
+            GachaArchiveStore store = new GachaArchiveStore(dir);
+            GachaService service = new GachaService(store, null, null);
+
+            // Jianguoyun: server URL https://dav.jianguoyun.com/dav/ is an existing
+            // root that rejects MKCOL with 403; only RemoteDir beneath it is creatable.
+            FakeWebDavTransport transport = new FakeWebDavTransport();
+            transport.RootPaths.Add("https://dav.jianguoyun.com/dav");
+            WebDavSettings settings = Settings();
+            settings.Url = "https://dav.jianguoyun.com/dav/";
+            WebDavGachaSync sync = new WebDavGachaSync(settings, transport, service, null, 0);
+
+            WebDavSyncResult result = sync.TestConnection();
+            Assert(result.Success, "test connection succeeds when server root already exists");
+            Assert(!transport.Calls.Any(c => c == "MKCOL https://dav.jianguoyun.com/dav"),
+                "server root /dav/ is never sent MKCOL");
+            Assert(transport.Calls.Any(c => c == "MKCOL https://dav.jianguoyun.com/dav/wuwa-gacha"),
+                "only RemoteDir child is created via MKCOL");
+
+            // Nested remote dir: each level below the server URL is created, root never.
+            FakeWebDavTransport nested = new FakeWebDavTransport();
+            nested.RootPaths.Add("https://dav.jianguoyun.com/dav");
+            WebDavSettings nestedSettings = Settings();
+            nestedSettings.Url = "https://dav.jianguoyun.com/dav/";
+            nestedSettings.RemoteDir = "backup/wuwa/gacha";
+            WebDavGachaSync nestedSync = new WebDavGachaSync(nestedSettings, nested, service, null, 0);
+            WebDavSyncResult nestedResult = nestedSync.TestConnection();
+            Assert(nestedResult.Success, "nested RemoteDir connection succeeds");
+            Assert(nested.Calls.Any(c => c == "MKCOL https://dav.jianguoyun.com/dav/backup") &&
+                   nested.Calls.Any(c => c == "MKCOL https://dav.jianguoyun.com/dav/backup/wuwa") &&
+                   nested.Calls.Any(c => c == "MKCOL https://dav.jianguoyun.com/dav/backup/wuwa/gacha"),
+                "each nested level below server root is created in order");
+            Assert(!nested.Calls.Any(c => c == "MKCOL https://dav.jianguoyun.com/dav"),
+                "server root still not MKCOL'd with nested RemoteDir");
+        }
+        finally { Cleanup(dir); }
+    }
+
     private static void TestSyncRoundTripAndIdempotence()
     {
         Console.WriteLine("WebDAV sync merge, idempotence, and restore");
@@ -258,6 +305,7 @@ internal static class WebDavTests
         {
             TestCredentialStorage();
             TestConnectionAndDirectories();
+            TestJianguoyunRootNotCreated();
             TestSyncRoundTripAndIdempotence();
             TestErrorHandling();
         }

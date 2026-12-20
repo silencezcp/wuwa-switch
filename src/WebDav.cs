@@ -302,11 +302,16 @@ namespace WuWaSwitch
 
         private void EnsureDirectories(string baseUrl)
         {
-            Uri uri = new Uri(baseUrl);
-            string prefix = uri.GetLeftPart(UriPartial.Authority);
-            string[] segments = uri.AbsolutePath.Trim('/').Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-            string current = prefix;
-            foreach (string segment in segments)
+            // The configured server URL (e.g. https://dav.jianguoyun.com/dav/) is an
+            // existing WebDAV entry point and must never be MKCOL'd. Providers such as
+            // Jianguoyun reserve /dav/ and reject MKCOL on it with HTTP 403. Only the
+            // path contributed by RemoteDir needs creating, one level at a time.
+            string root = (_settings.Url ?? "").Trim().TrimEnd('/');
+            string dir = (_settings.RemoteDir ?? "").Trim().Trim('/');
+            if (Uri.IsWellFormedUriString(dir, UriKind.Absolute)) dir = "wuwa-gacha";
+            if (String.IsNullOrEmpty(dir)) return;
+            string current = root;
+            foreach (string segment in dir.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 current += "/" + Uri.EscapeDataString(segment);
                 WebDavResponse r = Send("MKCOL", current, null, null);
@@ -319,7 +324,7 @@ namespace WuWaSwitch
         private static string DescribeHttpError(int code)
         {
             if (code == 401) return "认证失败（HTTP 401）：请确认用户名是注册邮箱，密码是第三方应用密码而非登录密码。";
-            if (code == 403) return "没有权限（HTTP 403）：请检查该应用密码是否允许 WebDAV 访问此目录。";
+            if (code == 403) return "没有权限（HTTP 403）：请确认坚果云网页端已为该应用密码勾选 WebDAV 权限，且授权目录包含此处路径。";
             if (code == 404) return "远端路径不存在（HTTP 404）。";
             if (code == 405) return "方法不被允许（HTTP 405）。";
             if (code == 507) return "网盘空间不足（HTTP 507）。";
