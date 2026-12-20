@@ -54,7 +54,7 @@ namespace WuWaSwitch
                     return RunResources(manager, args);
                 }
                 Console.Error.WriteLine("用法: WuWaCli status | switch cn|global | migrate [--initial cn|global] | repair | restore");
-                Console.Error.WriteLine("      WuWaCli gacha status | scan | sync-link <url> | import <json> | export <uid|all> <path>");
+                Console.Error.WriteLine("      WuWaCli gacha status | scan | sync-link <url> | import <json> | export <uid|all> <path> | webdav <config-show|config-set|test|sync|restore>");
                 Console.Error.WriteLine("      WuWaCli account [--cached]");
                 Console.Error.WriteLine("      WuWaCli resources status|verify|plan|download|predownload|apply|update|delete [--region cn|global] [--tier uhd|hd|sd] [--force-md5] [--dry-run] [--allow-untested] [--cache-root <目录>] [--from-version <版本>] [--packs common,uhd] [--allow-unopened]");
                 return 64;
@@ -139,7 +139,78 @@ namespace WuWaSwitch
                 else Console.WriteLine("已导出 " + args[2] + "，共 " + service.ExportAccount(args[2], args[3]) + " 条 → " + args[3]);
                 return 0;
             }
+            if (sub == "webdav")
+            {
+                return RunWebDav(service, root, args);
+            }
             Console.Error.WriteLine("用法: WuWaCli gacha status | scan | sync-link <url> | import <json> | export <uid|all> <path>");
+            Console.Error.WriteLine("      WuWaCli gacha webdav config-show | config-set [--url <url>] [--dir <目录>] [--user <账号>] [--pass <应用密码>] [--auto on|off] | test | sync | restore");
+            return 64;
+        }
+
+        private static int RunWebDav(GachaService service, string root, string[] args)
+        {
+            string action = args.Length >= 3 ? args[2].ToLowerInvariant() : "config-show";
+            WebDavSettings settings = WebDavSettingsStore.Load(root);
+
+            if (action == "config-show")
+            {
+                Console.WriteLine("WebDAV 设置文件: " + WebDavSettingsStore.SettingsFile(root));
+                Console.WriteLine("  服务器地址: " + (String.IsNullOrEmpty(settings.Url) ? "（未设置）" : settings.Url));
+                Console.WriteLine("  远端目录:   " + settings.RemoteDir);
+                Console.WriteLine("  账号:       " + (String.IsNullOrEmpty(settings.Username) ? "（未设置）" : settings.Username));
+                Console.WriteLine("  应用密码:   " + (String.IsNullOrEmpty(settings.Password) ? "（未设置）" : "已保存（加密）"));
+                Console.WriteLine("  自动同步:   " + (settings.AutoSync ? "开启" : "关闭"));
+                Console.WriteLine("  上次同步:   " + (String.IsNullOrEmpty(settings.LastSyncAt) ? "无" : settings.LastSyncAt));
+                return 0;
+            }
+
+            if (action == "config-set")
+            {
+                // Never log or echo the password.
+                for (int i = 3; i + 1 < args.Length; i += 2)
+                {
+                    string key = args[i].ToLowerInvariant();
+                    string value = args[i + 1];
+                    if (key == "--url") settings.Url = value.Trim().TrimEnd('/');
+                    else if (key == "--dir") settings.RemoteDir = value.Trim().Trim('/');
+                    else if (key == "--user") settings.Username = value;
+                    else if (key == "--pass") settings.Password = value;
+                    else if (key == "--auto") settings.AutoSync = String.Equals(value, "on", StringComparison.OrdinalIgnoreCase) || value == "1";
+                    else { Console.Error.WriteLine("未知参数: " + key); return 64; }
+                }
+                if (!String.IsNullOrWhiteSpace(settings.Url) &&
+                    !Uri.IsWellFormedUriString(settings.Url, UriKind.Absolute))
+                {
+                    Console.Error.WriteLine("服务器地址不是有效的 URL（需以 http:// 或 https:// 开头）。");
+                    return 2;
+                }
+                WebDavSettingsStore.Save(root, settings);
+                Console.WriteLine("WebDAV 设置已保存（密码已加密，不会明文写入）。");
+                return 0;
+            }
+
+            if (action == "test" || action == "sync" || action == "restore")
+            {
+                if (!settings.IsConfigured)
+                {
+                    Console.Error.WriteLine("尚未配置 WebDAV。请先执行: WuWaCli gacha webdav config-set --url <地址> --user <账号> --pass <应用密码>");
+                    return 2;
+                }
+                WebDavGachaSync sync = new WebDavGachaSync(settings, new HttpWebDavTransport(), service,
+                    delegate(string line) { Console.WriteLine("  " + line); }, 0);
+                WebDavSyncResult result = action == "test" ? sync.TestConnection() : (action == "restore" ? sync.Restore() : sync.Sync());
+                Console.WriteLine((result.Success ? "成功: " : "失败: ") + result.Message);
+                foreach (string detail in result.Details) Console.WriteLine("  " + detail);
+                if (result.Success && action == "sync")
+                {
+                    settings.LastSyncAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz", System.Globalization.CultureInfo.InvariantCulture);
+                    WebDavSettingsStore.Save(root, settings);
+                }
+                return result.Success ? 0 : 1;
+            }
+
+            Console.Error.WriteLine("用法: WuWaCli gacha webdav config-show | config-set [--url <url>] [--dir <目录>] [--user <账号>] [--pass <应用密码>] [--auto on|off] | test | sync | restore");
             return 64;
         }
 

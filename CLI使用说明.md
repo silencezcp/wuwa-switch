@@ -29,7 +29,7 @@ cmd 下可直接写全路径：
 
 ```
 WuWaCli status | switch cn|global | migrate [--initial cn|global] | repair | restore
-WuWaCli gacha status | scan | sync-link <url> | import <json> | export <uid|all> <path>
+WuWaCli gacha status | scan | sync-link <url> | import <json> | export <uid|all> <path> | webdav <config-show|config-set|test|sync|restore>
 WuWaCli account [--cached] [--index N]
 WuWaCli resources status|verify|plan|download|predownload|apply|update|delete [选项]
 ```
@@ -215,6 +215,11 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update|delete [�
 | `sync-link <url>` | 用指定链接同步 |
 | `import <json>` | 从本地 JSON 文件导入记录，输出读取条数 / 新增条数与详情 |
 | `export <uid\|all> <path>` | 导出指定 UID 或全部账号到文件 |
+| `webdav config-show` | 显示 WebDAV 配置（密码只显示是否已保存） |
+| `webdav config-set --url <url> --dir <目录> --user <账号> --pass <应用密码> [--auto on\|off]` | 保存配置，密码加密存储 |
+| `webdav test` | 测试连接与目录可读写 |
+| `webdav sync` | 与远端合并去重后双向同步 |
+| `webdav restore` | 从远端恢复（合并到本地，保留现有记录） |
 
 ```powershell
 & 'E:\WuWa Switch\tools\WuWaCli.exe' gacha status
@@ -222,10 +227,17 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update|delete [�
 & 'E:\WuWa Switch\tools\WuWaCli.exe' gacha export all 'D:\Backups\wuwa-gacha-all.json'
 & 'E:\WuWa Switch\tools\WuWaCli.exe' gacha export YOUR_UID 'D:\Backups\wuwa-gacha-one.json'
 & 'E:\WuWa Switch\tools\WuWaCli.exe' gacha import 'D:\Backups\wuwa-gacha-all.json'
+
+& 'E:\WuWa Switch\tools\WuWaCli.exe' gacha webdav config-set --url https://dav.jianguoyun.com/dav/ --user you@example.com --pass YOUR_APP_PASSWORD
+& 'E:\WuWa Switch\tools\WuWaCli.exe' gacha webdav test
+& 'E:\WuWa Switch\tools\WuWaCli.exe' gacha webdav sync
+& 'E:\WuWa Switch\tools\WuWaCli.exe' gacha webdav restore
+& 'E:\WuWa Switch\tools\WuWaCli.exe' gacha webdav config-show
 ```
 
 - 档案默认位于 `<安装目录>\gacha`，可用环境变量 `WUWA_GACHA_ROOT` 覆盖。
 - `sync-link <url>` 的 URL 会留在 shell 历史里，日常更建议用界面的「粘贴链接同步」。
+- WebDAV 配置保存在 `<安装目录>\gacha\webdav-settings.json`，密码经 DPAPI 加密；`config-set` 的 `--pass` 会留在 shell 历史里，介意的话请用界面的「云同步 WebDAV」面板输入。
 
 ---
 

@@ -2924,6 +2924,12 @@ namespace WuWaSwitch
                 catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
                 return;
             }
+            if (args.Length >= 2 && args[0] == "--webdav-preview")
+            {
+                try { WebDavForm.Preview(args[1]); }
+                catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
+                return;
+            }
             if (args.Length >= 3 && args[0] == "--gacha-preview-mock")
             {
                 try { GachaForm.PreviewMock(args[1], args[2]); }

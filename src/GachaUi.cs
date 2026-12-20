@@ -52,7 +52,7 @@ namespace WuWaSwitch
         private readonly float[] _hoverAnim = new float[7];
         private float _closeHoverAnim;
         private readonly RectangleF _closeRect = new RectangleF(BaseW - 55f, 24f, 36f, 36f);
-        private readonly string[] _actions = { "scan-log", "sync-link", "import", "export-one", "export-all", "open-dir" };
+        private readonly string[] _actions = { "scan-log", "sync-link", "import", "export-one", "export-all", "open-dir", "webdav" };
         private readonly RectangleF[] _actionRects;
         private readonly List<RectangleF> _tabRects = new List<RectangleF>();
 
@@ -75,8 +75,8 @@ namespace WuWaSwitch
             Text = "鸣潮 · 抽卡档案";
             KeyPreview = true;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            int[] widths = { 230, 200, 155, 170, 155, 110 };
-            _actionRects = new RectangleF[6];
+            int[] widths = { 175, 150, 115, 130, 115, 90, 195 };
+            _actionRects = new RectangleF[widths.Length];
             float x = 40f;
             for (int i = 0; i < widths.Length; i++)
             {
@@ -168,7 +168,7 @@ namespace WuWaSwitch
         private bool ActionEnabled(string id)
         {
             if (_busy) return false;
-            if (id == "open-dir") return true;
+            if (id == "open-dir" || id == "webdav") return true;
             if (_archiveError != null) return false;
             if (id == "scan-log" || id == "sync-link" || id == "import") return true;
             if (id == "export-one") return _archive.Find(_selectedUid ?? "") != null;
@@ -420,7 +420,7 @@ namespace WuWaSwitch
 
         private void DrawActions(Graphics g)
         {
-            string[] labels = { "扫描日志并同步", "粘贴链接同步", "导入 JSON", "导出当前账号", "导出全部", "档案目录" };
+            string[] labels = { "扫描日志并同步", "粘贴链接同步", "导入 JSON", "导出当前账号", "导出全部", "档案目录", "云同步 WebDAV" };
             for (int i = 0; i < _actions.Length; i++)
             {
                 bool enabled = ActionEnabled(_actions[i]);
@@ -566,6 +566,13 @@ namespace WuWaSwitch
                     Process.Start(new ProcessStartInfo("explorer.exe", "\"" + _service.Store.RootDir + "\"") { UseShellExecute = true });
                 }
                 catch (Exception ex) { ModernMessageBox.Show(this, ex.Message, "无法打开档案目录", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            }
+            if (id == "webdav")
+            {
+                using (WebDavForm form = new WebDavForm(_service, _service.Store.RootDir))
+                    form.ShowDialog(this);
+                ReloadArchive();
+                Invalidate();
             }
         }
 
