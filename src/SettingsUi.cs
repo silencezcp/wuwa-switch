@@ -463,7 +463,7 @@ namespace WuWaSwitch
                 _statusError = true;
                 _statusMessage = "路径验证失败：" + ex.Message;
                 Invalidate();
-                MessageBox.Show(this, ex.Message, "路径设置无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ModernMessageBox.Show(this, ex.Message, "路径设置无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             _busy = true;
@@ -487,7 +487,7 @@ namespace WuWaSwitch
                 _statusError = true;
                 _statusMessage = "设置未应用：" + ex.Message;
                 Invalidate();
-                MessageBox.Show(this, ex.Message + "\n\n原设置与现有入口保持不变。", "设置未应用", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ModernMessageBox.Show(this, ex.Message + "\n\n原设置与现有入口保持不变。", "设置未应用", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 

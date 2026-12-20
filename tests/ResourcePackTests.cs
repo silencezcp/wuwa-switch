@@ -25,7 +25,7 @@ internal static class ResourcePackTests
         return d;
     }
 
-    private static string IndexJson()
+    private static string IndexJson(bool withPredownload)
     {
         Dictionary<string, object> root = Dict(
             "cdnList", new object[] {
@@ -34,6 +34,7 @@ internal static class ResourcePackTests
                 Dict("url", "https://cdn-off.example/", "P", 9999, "K1", 0, "K2", 1)
             },
             "bundles", Dict("UHD", Dict(), "HD", Dict(), "SD", Dict()),
+            "config", Dict("predownloadSwitch", 1),
             "resourcePacks", Dict(
                 "common", Dict("version", "3.8.0", "indexFile", "p/common/indexFile.json", "indexFileMd5", "", "baseUrl", "p/zip/", "size", 100L, "patchType", "patch"),
                 "uhd", Dict("version", "3.8.0", "indexFile", "p/uhd/indexFile.json", "indexFileMd5", "", "baseUrl", "p/zip/", "size", 200L, "patchType", "patch"),
@@ -41,6 +42,14 @@ internal static class ResourcePackTests
                 "sd", Dict("version", "3.8.0", "indexFile", "p/sd/indexFile.json", "indexFileMd5", "", "baseUrl", "p/zip/", "size", 80L, "patchType", "patch")
             )
         );
+        if (withPredownload)
+        {
+            root["predownload"] = Dict("resourcePacks", Dict(
+                "common", Dict("version", "3.9.0", "indexFile", "p/common/3.8.0/indexFile.json", "indexFileMd5", "", "baseUrl", "p/zip/"),
+                "uhd", Dict("version", "3.9.0", "indexFile", "p/uhd/3.8.0/indexFile.json", "indexFileMd5", "", "baseUrl", "p/zip/",
+                    "patchConfig", new object[] { Dict("version", "3.8.0", "indexFile", "p/uhd/3.8.0/indexFile.json", "indexFileMd5", "", "baseUrl", "p/zip/") })
+            ));
+        }
         return Json(root);
     }
 
@@ -53,7 +62,7 @@ internal static class ResourcePackTests
 
     public static int Run()
     {
-        Console.WriteLine("Official resource pack and KRApp.conf tests");
+        Console.WriteLine("Official resource pack, predownload and KRApp.conf tests");
         string root = Path.Combine(Path.GetTempPath(), "WuWaResourceTests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
@@ -81,10 +90,12 @@ internal static class ResourcePackTests
             catch (SwitchException) { badConf = true; }
             Assert(badConf, "unknown appId is rejected instead of silently using another game");
 
-            OfficialIndex index = OfficialIndex.Parse(IndexJson(), "fixture");
+            OfficialIndex index = OfficialIndex.Parse(IndexJson(true), "fixture");
             Assert(index.CdnUrl == "https://cdn-best.example/", "CDN node with K1=K2=1 and highest P is chosen");
             Assert(index.Bundles.Count == 3 && index.Pack("uhd").Version == "3.8.0" && index.Pack("uhd").Size == 200L,
                 "bundles and per-tier resourcePacks parsed");
+            Assert(index.HasPredownload && index.PredownloadPacks["uhd"].FindPatch("3.8.0") != null,
+                "predownload section and matching patchConfig entry detected");
             bool frozen = false;
             try { OfficialIndex.Parse(Json(Dict("default", Dict("version", "3.7.1"), "cdnList", new object[] { Dict("url", "https://x/", "P", 1, "K1", 1, "K2", 1) })), "old"); }
             catch (SwitchException) { frozen = true; }
@@ -200,22 +211,62 @@ internal static class ResourcePackTests
             Assert(ResourcePackPlanner.BuildInstallPlan(index, Region.Global, "uhd", client, false, true, fetch).FileCount == 2,
                 "global experimental tier allowed with explicit --allow-untested");
 
+            string cacheRoot = Path.Combine(root, "cache");
+            ResourcePlan pre = ResourcePackPlanner.BuildPredownloadPlan(index, Region.China, "uhd", client, cacheRoot, fetch);
+            Assert(pre.IsPredownload && pre.FromVersion == "3.8.0" && pre.Version == "3.9.0" &&
+                pre.RootDir == Path.GetFullPath(Path.Combine(cacheRoot, "cn", "uhd")),
+                "predownload plan is isolated in cache and uses local version as patch source");
+            string planFile = Path.Combine(pre.RootDir, "wuwa-switch-plan.json");
+            ResourcePackDownloader.WritePlanFile(pre, planFile);
+            string planText = File.ReadAllText(planFile, Encoding.UTF8);
+            Assert(planText.Contains("wuwa-switch-resource-plan") && planText.Contains("isPredownload") && planText.Contains("b.pak"),
+                "predownload plan file records schema, files and metadata");
+
+            // Default layout must mirror the official launcher: <game>/launcherDownload/<tier>/<version>.
+            byte[] mixedManifest = Encoding.UTF8.GetBytes(Json(Dict("resource", new object[] {
+                Dict("dest", "Client/Content/UHD/c.pak", "md5", "00000000000000000000000000000000", "size", 12L, "fromFolder", "p/from/"),
+                Dict("dest", "3.8.0_3.9.0_group_0.krpdiff", "md5", "00000000000000000000000000000000", "size", 13L)
+            })));
+            Func<string, byte[]> preFetch = delegate(string u) { return mixedManifest; };
+            ResourcePlan officialPre = ResourcePackPlanner.BuildPredownloadPlan(index, Region.China, "uhd", client, null, preFetch);
+            Assert(officialPre.OfficialLayout && officialPre.RootDir ==
+                Path.GetFullPath(Path.Combine(client, "launcherDownload", "uhd", "3.9.0")),
+                "default predownload root is the official launcherDownload/<tier>/<version> layout");
+            Assert(officialPre.Items.Count == 2 &&
+                officialPre.Items[0].Url == "https://cdn-best.example/p/from/Client/Content/UHD/c.pak",
+                "manifest fromFolder overrides the patch baseUrl for full files");
+            Assert(officialPre.Items[1].Url == "https://cdn-best.example/p/zip/3.8.0_3.9.0_group_0.krpdiff",
+                ".krpdiff entries without fromFolder use the patch baseUrl");
+            string officialPlanFile = Path.Combine(officialPre.RootDir, "wuwa-switch-plan.json");
+            ResourcePackDownloader.WritePlanFile(officialPre, officialPlanFile);
+            Assert(File.ReadAllText(officialPlanFile, Encoding.UTF8).Contains("\"officialLayout\":true"),
+                "plan file records whether the official launcherDownload layout is used");
+            Assert(!pre.OfficialLayout, "explicit cache root still uses the isolated cache");
+
             bool md5Guard = false;
             PackInfo strict = index.Pack("uhd");
-            OfficialIndex strictIndex = OfficialIndex.Parse(IndexJson(), "fixture");
+            OfficialIndex strictIndex = OfficialIndex.Parse(IndexJson(true), "fixture");
             strictIndex.Pack("uhd").IndexFileMd5 = "11111111111111111111111111111111";
             try { ResourcePackPlanner.BuildInstallPlan(strictIndex, Region.China, "uhd", client, false, false, fetch); }
             catch (SwitchException) { md5Guard = true; }
             Assert(md5Guard, "official indexFileMd5 is enforced before a manifest is trusted");
 
-            // Version fallback: per-tier version marker next to the root config.
+            // Version fallback: launcherDownloadConfig/<tier>.json and the official
+            // launcherDownload/<tier>/<version> cache, plus explicit --from-version.
             string client2 = Path.Combine(root, "client2");
             Directory.CreateDirectory(Path.Combine(client2, "launcherDownload", "uhd", "3.8.0"));
             Directory.CreateDirectory(Path.Combine(client2, "launcherDownloadConfig"));
             File.WriteAllText(Path.Combine(client2, "launcherDownload", "uhd", "3.8.0", "gameResources.json"), "{}", new UTF8Encoding(false));
+            ResourcePlan inferred = ResourcePackPlanner.BuildPredownloadPlan(index, Region.China, "uhd", client2, null, preFetch);
+            Assert(inferred.FromVersion == "3.8.0" && inferred.OfficialLayout,
+                "patch source version is inferred from the official launcherDownload cache");
             File.WriteAllText(Path.Combine(client2, "launcherDownloadConfig", "uhd.json"), "{\"packName\":\"uhd\",\"version\":\"3.8.0\"}", new UTF8Encoding(false));
             Assert(ResourcePackPlanner.LocalBundleVersion(client2, "uhd") == "3.8.0",
                 "per-tier version marker is read when the root config has no bundle");
+            bool overrideRejected = false;
+            try { ResourcePackPlanner.BuildPredownloadPlan(index, Region.China, "uhd", client, null, "9.9.9", preFetch); }
+            catch (SwitchException) { overrideRejected = true; }
+            Assert(overrideRejected, "explicit --from-version is honoured instead of silently guessing");
         }
         catch (Exception ex)
         {

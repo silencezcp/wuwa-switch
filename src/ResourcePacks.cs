@@ -132,11 +132,17 @@ namespace WuWaSwitch
         public string CdnUrl = "";
         public Dictionary<string, PackInfo> Packs = new Dictionary<string, PackInfo>(StringComparer.OrdinalIgnoreCase);
         public List<string> Bundles = new List<string>();
+        public bool PredownloadSwitch;
+        public Dictionary<string, PackInfo> PredownloadPacks = new Dictionary<string, PackInfo>(StringComparer.OrdinalIgnoreCase);
+        public string PredownloadSource = "";
+
         public PackInfo Pack(string name)
         {
             PackInfo value;
             return Packs.TryGetValue(name, out value) ? value : null;
         }
+
+        public bool HasPredownload { get { return PredownloadSwitch && PredownloadPacks.Count > 0; } }
 
         public static OfficialIndex Parse(string json, string configUrl)
         {
@@ -171,8 +177,40 @@ namespace WuWaSwitch
                 IDictionary<string, object> bundleDict = AsDict(bundles);
                 if (bundleDict != null) index.Bundles.AddRange(bundleDict.Keys);
             }
+            object config;
+            if (root.TryGetValue("config", out config))
+            {
+                IDictionary<string, object> configDict = AsDict(config);
+                if (configDict != null) index.PredownloadSwitch = ParseSwitch(JsonCodec.Str(configDict, "predownloadSwitch"));
+            }
+            else index.PredownloadSwitch = ParseSwitch(JsonCodec.Str(root, "predownloadSwitch"));
+
+            object predownload;
+            if (root.TryGetValue("predownload", out predownload))
+            {
+                IDictionary<string, object> pre = AsDict(predownload);
+                if (pre != null)
+                {
+                    object prePacks;
+                    if (pre.TryGetValue("resourcePacks", out prePacks))
+                    {
+                        index.PredownloadPacks = ParsePacks(prePacks);
+                        index.PredownloadSource = "predownload.resourcePacks";
+                    }
+                    else if (pre.Count > 0 && pre.ContainsKey("version"))
+                    {
+                        index.PredownloadSource = "predownload";
+                    }
+                }
+            }
             if (index.Packs.Count == 0) throw new SwitchException("官方 index.json 中没有 resourcePacks（可能是冻结的旧版 3.7 结构）。");
             return index;
+        }
+
+        private static bool ParseSwitch(string value)
+        {
+            string v = (value ?? "").Trim().ToLowerInvariant();
+            return v == "1" || v == "true" || v == "yes" || v == "on";
         }
 
         private static Dictionary<string, PackInfo> ParsePacks(object value)
@@ -230,8 +268,8 @@ namespace WuWaSwitch
         public string Dest = "";
         public string Md5 = "";
         public long Size;
-        // Official 4.0 manifests mix full files (fromFolder points at the zip/
-        // directory) with .krpdiff patches (no fromFolder; use the patch baseUrl).
+        // Official 4.0 predownload manifests mix full files (fromFolder points at the
+        // zip/ directory) with .krpdiff patches (no fromFolder; use the patch baseUrl).
         public string FromFolder = "";
     }
 
@@ -286,9 +324,15 @@ namespace WuWaSwitch
         public Region Region;
         public string Tier = "";
         public string Version = "";
+        public string FromVersion = "";
         public string RootDir = "";
         public string ClientDir = "";
         public string CdnUrl = "";
+        public bool IsPredownload;
+        // True when the predownload target is the official launcher's own
+        // <game>/launcherDownload/<tier>/<version> layout instead of an isolated cache.
+        public bool OfficialLayout;
+        public string PatchIndexMd5 = "";
         public List<DownloadItem> Items = new List<DownloadItem>();
         public long TotalBytes;
         public int FileCount;
@@ -492,6 +536,29 @@ namespace WuWaSwitch
             return "";
         }
 
+        // When launcherDownloadConfig.json only registers the active bundle, other tiers
+        // still have their version cached by the official launcher as
+        // launcherDownload/<tier>/<version>/gameResources.json. Only accept a version that
+        // the official index actually offers a patch for, and never the target version.
+        public static string InferPatchSourceVersion(string clientDir, string tier, PackInfo pack)
+        {
+            string dir = Path.Combine(clientDir, "launcherDownload", tier);
+            if (!Directory.Exists(dir)) return "";
+            try
+            {
+                foreach (string versionDir in Directory.GetDirectories(dir).OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    string version = Path.GetFileName(versionDir);
+                    if (String.IsNullOrEmpty(version) || String.Equals(version, pack.Version, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (pack.FindPatch(version) == null) continue;
+                    if (File.Exists(Path.Combine(versionDir, "gameResources.json")) ||
+                        File.Exists(Path.Combine(versionDir, "OriginResource.json"))) return version;
+                }
+            }
+            catch { }
+            return "";
+        }
+
         public static ResourcePlan BuildInstallPlan(OfficialIndex index, Region region, string tier, string clientDir,
             bool forceMd5, bool allowUntested, Func<string, byte[]> fetchBytes)
         {
@@ -518,6 +585,76 @@ namespace WuWaSwitch
             if (!String.IsNullOrEmpty(pack.Version)) prefixes.Add("Client/Saved/Resources/" + pack.Version + "/");
             string baseUrl = index.CdnUrl + (pack.BaseUrl ?? "").TrimStart('/');
             Fill(plan, manifest, baseUrl, index.CdnUrl, prefixes, forceMd5);
+            return plan;
+        }
+
+        /// <summary>Official launcher predownload root: &lt;game dir&gt;/launcherDownload.</summary>
+        public static string OfficialPredownloadRoot(string clientDir)
+        {
+            return Path.GetFullPath(Path.Combine(Path.GetFullPath(clientDir), "launcherDownload"));
+        }
+
+        public static ResourcePlan BuildPredownloadPlan(OfficialIndex index, Region region, string tier, string clientDir,
+            string cacheRoot, Func<string, byte[]> fetchBytes)
+        {
+            return BuildPredownloadPlan(index, region, tier, clientDir, cacheRoot, null, fetchBytes);
+        }
+
+        public static ResourcePlan BuildPredownloadPlan(OfficialIndex index, Region region, string tier, string clientDir,
+            string cacheRoot, string fromVersionOverride, Func<string, byte[]> fetchBytes)
+        {
+            return BuildPredownloadPack(index, region, NormalizeTier(tier), clientDir, cacheRoot, fromVersionOverride, fetchBytes);
+        }
+
+        /// <summary>
+        /// Builds a predownload plan for any official pack name, including "common",
+        /// which is part of every bundle but is not a quality tier.
+        /// </summary>
+        public static ResourcePlan BuildPredownloadPack(OfficialIndex index, Region region, string packName, string clientDir,
+            string cacheRoot, string fromVersionOverride, Func<string, byte[]> fetchBytes)
+        {
+            packName = (packName ?? "").Trim().ToLowerInvariant();
+            if (String.IsNullOrEmpty(packName)) throw new SwitchException("分包名为空。");
+            if (!index.HasPredownload)
+                throw new SwitchException("官方当前没有开放预下载（index.json 的 predownload 段为空或开关未开启）。");
+            PackInfo pack;
+            if (!index.PredownloadPacks.TryGetValue(packName, out pack))
+                throw new SwitchException("预下载配置中没有 " + packName.ToUpperInvariant() + " 分包。");
+            string fromVersion = String.IsNullOrEmpty(fromVersionOverride) ? LocalBundleVersion(clientDir, packName) : fromVersionOverride;
+            if (String.IsNullOrEmpty(fromVersion)) fromVersion = InferPatchSourceVersion(clientDir, packName, pack);
+            if (String.IsNullOrEmpty(fromVersion))
+                throw new SwitchException("无法确定当前 " + packName.ToUpperInvariant() + " 版本，不能确定增量起点；可用 --from-version <版本> 显式指定。");
+            PackPatchInfo patch = pack.FindPatch(fromVersion);
+            if (patch == null)
+                throw new SwitchException("官方没有提供 " + fromVersion + " → " + pack.Version + " 的 " + packName.ToUpperInvariant() + " 增量补丁。");
+            // Default (cacheRoot == null): mirror the official launcher layout, which
+            // caches predownload packs under <game>/launcherDownload/<pack>/<version>/
+            // and scans that tree when the update goes live. An explicit cacheRoot keeps
+            // the old isolated cache for users who do not want to touch the game folder.
+            bool official = String.IsNullOrEmpty(cacheRoot);
+            string cacheDir = official
+                ? Path.GetFullPath(Path.Combine(OfficialPredownloadRoot(clientDir), packName, pack.Version))
+                : Path.GetFullPath(Path.Combine(cacheRoot, Regions.Key(region), packName));
+            ResourcePlan plan = new ResourcePlan();
+            plan.Region = region;
+            plan.Tier = packName;
+            plan.Version = pack.Version;
+            plan.FromVersion = fromVersion;
+            plan.RootDir = cacheDir;
+            plan.ClientDir = Path.GetFullPath(clientDir);
+            plan.CdnUrl = index.CdnUrl;
+            plan.IsPredownload = true;
+            plan.OfficialLayout = official;
+            plan.Warning = official
+                ? "官方同款预下载目录：<游戏目录>\\launcherDownload\\" + packName + "\\" + pack.Version
+                : "隔离缓存：" + cacheDir;
+            plan.PatchIndexMd5 = patch.IndexFileMd5;
+            string manifestUrl = index.CdnUrl + (patch.IndexFile ?? "").TrimStart('/');
+            byte[] bytes = Fetch(fetchBytes, manifestUrl);
+            VerifyManifest(bytes, patch.IndexFileMd5, manifestUrl);
+            ResourceManifest manifest = ResourceManifest.Parse(Encoding.UTF8.GetString(bytes));
+            string baseUrl = index.CdnUrl + (patch.BaseUrl ?? "").TrimStart('/');
+            Fill(plan, manifest, baseUrl, index.CdnUrl, new List<string>(), true);
             return plan;
         }
 
@@ -554,7 +691,7 @@ namespace WuWaSwitch
                 if (!local.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new SwitchException("清单路径越出目标目录：" + entry.Dest);
                 // An entry with fromFolder lives in a different CDN directory than the
-                // patch baseUrl (official 4.0 mixes full zips and .krpdiff).
+                // patch baseUrl (official 4.0 predownload mixes full zips and .krpdiff).
                 string url = String.IsNullOrEmpty(entry.FromFolder)
                     ? baseUrl + normalized
                     : cdnUrl + entry.FromFolder.TrimEnd('/') + "/" + normalized;
@@ -680,6 +817,9 @@ namespace WuWaSwitch
             root["region"] = Regions.Key(plan.Region);
             root["tier"] = plan.Tier;
             root["version"] = plan.Version;
+            root["fromVersion"] = plan.FromVersion;
+            root["isPredownload"] = plan.IsPredownload;
+            root["officialLayout"] = plan.OfficialLayout;
             root["cdnUrl"] = plan.CdnUrl;
             root["rootDir"] = plan.RootDir;
             root["createdAt"] = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);

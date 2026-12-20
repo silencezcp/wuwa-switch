@@ -549,7 +549,7 @@ namespace WuWaSwitch
                 try { clip = Clipboard.GetText(); } catch { }
                 if (String.IsNullOrWhiteSpace(clip))
                 {
-                    MessageBox.Show(this, "剪贴板中没有文字。\n\n请先从游戏日志、ww-manager（ww log）或其他工具复制完整的官方唤取记录链接。", "粘贴链接同步", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    ModernMessageBox.Show(this, "剪贴板中没有文字。\n\n请先从游戏日志、ww-manager（ww log）或其他工具复制完整的官方唤取记录链接。", "粘贴链接同步", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
                 StartBackgroundSync(false, clip);
@@ -565,7 +565,7 @@ namespace WuWaSwitch
                     Directory.CreateDirectory(_service.Store.RootDir);
                     Process.Start(new ProcessStartInfo("explorer.exe", "\"" + _service.Store.RootDir + "\"") { UseShellExecute = true });
                 }
-                catch (Exception ex) { MessageBox.Show(this, ex.Message, "无法打开档案目录", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                catch (Exception ex) { ModernMessageBox.Show(this, ex.Message, "无法打开档案目录", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             }
         }
 
@@ -586,12 +586,12 @@ namespace WuWaSwitch
                     ReloadArchive();
                     if (result.Accounts.Count > 0) _selectedUid = result.Accounts[0];
                     Invalidate();
-                    MessageBox.Show(this, "导入完成，原有记录未被覆盖或删除。\n\n" + String.Join("\n", result.Details.ToArray()), "抽卡档案", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    ModernMessageBox.Show(this, "导入完成，原有记录未被覆盖或删除。\n\n" + String.Join("\n", result.Details.ToArray()), "抽卡档案", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 catch (Exception ex)
                 {
                     _statusError = true; _statusMessage = "导入失败：" + ex.Message; Invalidate();
-                    MessageBox.Show(this, ex.Message + "\n\n原档案没有改动。", "导入失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ModernMessageBox.Show(this, ex.Message + "\n\n原档案没有改动。", "导入失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
         }
@@ -613,7 +613,7 @@ namespace WuWaSwitch
                     _statusError = false; _statusMessage = "已导出 " + GachaRules.MaskUid(account.Uid) + " 的 " + count + " 条记录（不含链接或令牌）。";
                     Invalidate();
                 }
-                catch (Exception ex) { MessageBox.Show(this, ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                catch (Exception ex) { ModernMessageBox.Show(this, ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             }
         }
 
@@ -632,7 +632,7 @@ namespace WuWaSwitch
                     _statusError = false; _statusMessage = "已导出全部账号，共 " + count + " 条记录。请妥善保管备份文件（其中含 UID）。";
                     Invalidate();
                 }
-                catch (Exception ex) { MessageBox.Show(this, ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                catch (Exception ex) { ModernMessageBox.Show(this, ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             }
         }
 
@@ -685,7 +685,7 @@ namespace WuWaSwitch
             string text = "同步完成\n\n账号：" + GachaRules.RegionName(result.Region) + " " + GachaRules.MaskUid(result.Uid) +
                 "\n官方本次返回：" + result.Received + " 条\n新增：" + result.Added + " 条\n档案现有：" + result.Total + " 条" +
                 (result.Partial ? "\n\n部分卡池未成功（已保留成功获取的数据）：\n" + String.Join("\n", result.Warnings.Take(4).ToArray()) : "\n\n全部 13 个卡池请求成功，已更新完整同步时间。");
-            MessageBox.Show(this, text, "抽卡同步完成", MessageBoxButtons.OK, result.Partial ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+            ModernMessageBox.Show(this, text, "抽卡同步完成", MessageBoxButtons.OK, result.Partial ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
         private void OnSyncFailed(Exception ex)
@@ -695,7 +695,7 @@ namespace WuWaSwitch
             _statusError = true;
             _statusMessage = "同步失败：" + ex.Message.Replace("\r", " ").Replace("\n", " ");
             Invalidate();
-            MessageBox.Show(this, ex.Message + "\n\n本地已有抽卡档案未被改动。", "抽卡同步未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ModernMessageBox.Show(this, ex.Message + "\n\n本地已有抽卡档案未被改动。", "抽卡同步未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         public static void PreviewEmpty(string path)

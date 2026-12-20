@@ -377,18 +377,58 @@ Start-Process -FilePath "$dir\Client-Win64-Shipping.exe" -ArgumentList '-krqlv=u
 `resources` 命令与界面下载入口共用同一套代码，直接读取官方启动器自己使用的配置通道，不需要打开官方启动器界面，也不修改启动器程序：
 
 1. 从 `<启动器目录>\<版本>\Assets\KRApp.conf`（base64 + XOR 0x63）解出该区服的 `configUrl` / `backUpConfigUrl`，避免把 3.8 轮换后的 `appKey` 写死。
-2. 读取官方 `index.json`，选择 `cdnList` 中 `K1=K2=1` 且 `P` 最大的 CDN，解析 `resourcePacks`（`common` + `UHD/HD/SD`）、`bundles`。
+2. 读取官方 `index.json`，选择 `cdnList` 中 `K1=K2=1` 且 `P` 最大的 CDN，解析 `resourcePacks`（`common` + `UHD/HD/SD`）、`bundles`，以及与正式段同构的 `predownload` 段（下一大版本的分包清单与 `patchConfig` 差分配置）。
 3. 下载分包清单，先用官方 `indexFileMd5` 校验清单本身，再逐文件校验 `dest/size/md5`；安装档位时只允许写入 `Client/Content/<档位>/` 与官方版本化的 `Client/Saved/Resources/<版本>/`。4.0 清单里整包条目自带 `fromFolder`（zip 目录）、`.krpdiff` 条目用 `patchConfig.baseUrl`，程序按官方协议分别拼 URL。
 4. 下载使用 `.temp` 临时文件、HTTP Range 断点续传、MD5 复核后原子替换，最多重试 3 次。
 
 **安全边界**：
-- 下载只写游戏目录内清单指定的路径，不改动官方启动器二进制、不绕过强制更新或反作弊。若出现版本错配，仍可用官方启动器修复；使用第三方下载通道可能受游戏条款约束。
+- 下载只写游戏目录内清单指定的路径，不改动官方启动器二进制、不绕过强制更新或反作弊。若出现版本错配，可重新执行 `resources verify` / `resources update` 复核与修复；使用第三方下载通道可能受游戏条款约束。
 
 `restore` 删除本工具创建的联接，把国服快照移回 `E:\Wuthering Waves\Wuthering Waves Game`、国际服快照移回其官方启动器目录，并把保留的缓存放回原处，不删除游戏或启动器。还原由自动测试覆盖，真实安装目前保持受管布局。
 
+
+## 资源更新中心：一键更新（完全不依赖启动器）
+
+主界面右下角的 **「更新」** 按钮打开更新中心；软件启动时会后台自动比对官方 `index.json` 与本地版本，底部状态行显示 `发现 4.0.0 预下载 · 正式版 3.8.0 · 点右侧「更新」一键处理` 一类提示，按钮上出现绿色脉动角标。主界面另有程序化绘制的动态背景光效（缓移极光光晕与横向扫光），不依赖任何外部图片素材。
+
+更新中心提供四个动作：
+
+| 动作 | 行为 |
+| --- | --- |
+| **一键更新**（推荐） | 重新读取官方 index.json → 备齐 `common + 档位` 全部分包到 `launcherDownload` → 正式版本切换后用 `hpatchz` 应用分组差分、逐文件校验官方 MD5、删除旧文件、登记新版本 |
+| 仅预下载 | 只备齐缓存，不改写游戏文件 |
+| 仅应用 | 正式版本已切到目标版本时可用，执行增量应用 |
+| 关闭 | 关闭面板；后台任务继续但不显示进度 |
+
+**完全不依赖官方启动器进程**：官方 `index.json` 的 `predownload` 段与正式 `resourcePacks` 结构同构，直接给出目标版本、清单 MD5、CDN `baseUrl` 与各起点版本的 `patchConfig`；工具按同一套协议读清单、下载、用自带的 `tools\hpatchz.exe` 应用差分，并更新 `launcherDownloadConfig.json` 版本登记。所有预下载固定写入游戏本体 `<游戏目录>\launcherDownload\<分包>\<版本>`（官方同款路径，不再提供隔离缓存选项）。
+
+**大版本自动适配**：目标版本取自 `predownload.resourcePacks[*].version`，差分起点由 `patchConfig[].version` 与本地登记版本推断，代码里不写死任何版本号；每次一键更新都会重新拉取 index.json，因此 4.0 → 4.1 → 5.0 等后续版本无需改代码。
+
+等价命令行（详见 [CLI使用说明.md](CLI使用说明.md)）：
+
+```powershell
+# 一键更新：自动适配大版本，备齐分包并在正式开放后自动应用
+& 'E:\WuWa Switch\tools\WuWaCli.exe' resources update --region cn --tier uhd
+& 'E:\WuWa Switch\tools\WuWaCli.exe' resources update --region cn --tier uhd --dry-run
+
+# 拆分执行
+& 'E:\WuWa Switch\tools\WuWaCli.exe' resources predownload --region cn --tier uhd --packs common,uhd
+& 'E:\WuWa Switch\tools\WuWaCli.exe' resources apply --region cn --tier uhd --dry-run --allow-unopened
+& 'E:\WuWa Switch\tools\WuWaCli.exe' resources apply --region cn --tier uhd
+```
+
+**守卫与边界**：
+- 官方正式版本仍是旧版时，`apply` 直接拒绝（退出码 4），`update` 只备齐缓存、不提前改写游戏文件；`--allow-unopened` 仅用于演练。
+- 应用前强制检查游戏 / 官方启动器 / 更新器进程（退出码 5），请先完全退出；中途失败可再次执行，已完成的分组与文件会跳过。
+- 缓存按官方 `indexFileMd5` 与逐文件 MD5 校验，差分输出不符会自动回退下载完整文件，经 staging 原子替换。
+- 唯一仍与官方启动器有关的是**账号会话**：实时账号功能只读 `%APPDATA%\KRLauncher` 下由官方启动器写入的会话，不开启动器时仍可直启游戏，但该面板不会刷新出新的实时数据。
+- 若官方改动 index.json 结构、CDN 域名或 KRApp.conf 编码，工具需要相应适配；"自动适配"指的是数据结构内的版本变化。
+
+**本机实测（2026-12-20 17:5x）**：正式 3.8.0 / 预下载 4.0.0，`resources update --dry-run` 识别到 `common 39 项 / 15.87 GiB`、`uhd 43 项 / 17.96 GiB` 且缓存全部就绪，正确停在"官方正式版本仍是 3.8.0，本次不改写游戏文件"；`resources apply --dry-run --allow-unopened` 演练通过，补丁器定位到 `E:\WuWa Switch\tools\hpatchz.exe`，待应用 35 + 29 个差分组、删除 53 + 52 个旧文件。
+
 ## 自动测试与源码
 
-- 自动测试全部通过（详见 `tests/` 与 `build.ps1`），覆盖目录/切换/运行保护、抽卡、实时账号、路径设置与档位扫描，以及官方资源通道/分包清单/逐档完整性。抽卡部分覆盖链接解析、加密日志提取、官方请求与 13 池遍历、同秒重复抽卡保真、幂等同步、部分失败、失效令牌、原子备份、损坏档案保护、原生/WaveTools/bundle 导入导出互操作；实时账号部分覆盖波片插值预测、账号字段解析、国服/国际服端点区分、Chromium 本地存储 LevelDB WAL 的 PUT/DELETE 与 UTF-8/UTF-16 值解码。国服用到的 Snappy 压缩 SSTable 读取也在真实官方缓存上验证通过。路径设置测试覆盖 UHD、HD、SD 独立识别、三个档位同时存在时的顺序、无效目录提示、手动路径保存/重读、损坏设置容错、两服路径到管理器选项的映射，以及两个原启动器联接同时指向同一活动快照时仍按区服分别解析的回归用例。
+- 自动测试 **209 项全部通过**（58 项目录/切换/运行保护、42 项抽卡、17 项实时账号、34 项路径设置与档位扫描、36 项官方资源通道/分包清单/逐档完整性/预下载计划、22 项增量应用），覆盖目录/切换/运行保护、抽卡、实时账号、路径设置与档位扫描，以及官方资源通道与增量更新闭环。抽卡部分覆盖链接解析、加密日志提取、官方请求与 13 池遍历、同秒重复抽卡保真、幂等同步、部分失败、失效令牌、原子备份、损坏档案保护、原生/WaveTools/bundle 导入导出互操作；实时账号部分覆盖波片插值预测、账号字段解析、国服/国际服端点区分、Chromium 本地存储 LevelDB WAL 的 PUT/DELETE 与 UTF-8/UTF-16 值解码。国服用到的 Snappy 压缩 SSTable 读取也在真实官方缓存上验证通过。路径设置测试覆盖 UHD、HD、SD 独立识别、三个档位同时存在时的顺序、无效目录提示、手动路径保存/重读、损坏设置容错、两服路径到管理器选项的映射，以及两个原启动器联接同时指向同一活动快照时仍按区服分别解析的回归用例。
 - 本次真实直启、两来源强制关闭与进程检测见上表及 [管理日志](<E:/WuWa Switch/logs/manager.log>)。`build.ps1` 的自动测试不会操作真实游戏，真实进程关闭仅在上述人工确认的实机验证中执行。
 - 真实抽卡同步只读取本机日志并访问官方抽卡接口，不修改游戏文件。自动测试不访问真实账号；实时账号接口与抽卡同步的真实数据均是在您已登录官方启动器并打开唤取记录后单独实测。
 - 源码：[src](src)、[tests](tests)、[build.ps1](build.ps1)；Windows 自带 .NET Framework 4.8 C# 编译器与 WinForms/GDI+，无第三方运行时依赖。

@@ -175,7 +175,7 @@ namespace WuWaSwitch
     internal sealed class Presentation
     {
         public bool Enabled;
-        public bool LauncherEnabled;
+        public bool UpdateEnabled;
         public string ButtonText;
         public string StatusTitle;
         public string StatusDetail;
@@ -207,8 +207,8 @@ namespace WuWaSwitch
         private readonly float[] _selectAnim = new float[2];
         private float _buttonHoverAnim;
         private float _buttonPressAnim;
-        private float _launcherHoverAnim;
-        private float _launcherPressAnim;
+        private float _updateHoverAnim;
+        private float _updatePressAnim;
         private float _gachaHoverAnim;
         private float _accountHoverAnim;
         private float _closeHoverAnim;
@@ -216,8 +216,8 @@ namespace WuWaSwitch
         private int _hoverCard = -1;
         private bool _hoverButton;
         private bool _pressButton;
-        private bool _hoverLauncher;
-        private bool _pressLauncher;
+        private bool _hoverUpdate;
+        private bool _pressUpdate;
         private bool _hoverGacha;
         private bool _hoverAccount;
         private bool _hoverClose;
@@ -246,6 +246,11 @@ namespace WuWaSwitch
         private bool _integrityBusy;
         private DateTime _lastIntegrityUtc = DateTime.MinValue;
         private const double IntegrityRefreshSeconds = 300.0;
+        private string _updateHint = "";
+        private bool _updateBadge;
+        private bool _updateCheckBusy;
+        private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
+        private const double UpdateCheckSeconds = 300.0;
         private readonly float[] _tierHoverAnim = new float[6];
         private int _hoverTier = -1;
         private const double AccountAutoRefreshSeconds = 300.0;
@@ -253,7 +258,7 @@ namespace WuWaSwitch
         private readonly RectangleF _cnRect = new RectangleF(44f, 294f, 524f, 386f);
         private readonly RectangleF _glRect = new RectangleF(592f, 294f, 524f, 386f);
         private readonly RectangleF _primaryRect = new RectangleF(760f, 702f, 252f, 74f);
-        private readonly RectangleF _launcherRect = new RectangleF(1024f, 702f, 92f, 74f);
+        private readonly RectangleF _updateRect = new RectangleF(1024f, 702f, 92f, 74f);
         private readonly RectangleF _gachaRect = new RectangleF(760f, 30f, 124f, 36f);
         private readonly RectangleF _accountRect = new RectangleF(624f, 30f, 124f, 36f);
         private readonly RectangleF _settingsRect = new RectangleF(656f, 30f, 92f, 36f);
@@ -326,6 +331,7 @@ namespace WuWaSwitch
             RefreshStatus(true);
             SeedHomeAccountCache();
             _timer.Start();
+            Shown += delegate { StartUpdateCheck(); };
         }
 
         private static Bitmap LoadAccountIcon(Assembly assembly, string resourceName)
@@ -456,7 +462,7 @@ namespace WuWaSwitch
                     "，待补 " + ResourcePackDownloader.FormatBytes(report.MissingBytes) + "。"
                 : Regions.DisplayName(region) + "客户端当前只扫描到 " + installed + " 资源";
             string action = partial ? "补全" : "下载";
-            DialogResult answer = MessageBox.Show(this,
+            DialogResult answer = ModernMessageBox.Show(this,
                 state + "，不能以 -krqlv=" + tier + " 启动。\n\n" +
                 "是否现在用本工具内置的官方资源通道" + action + " " + upper + " 资源包？\n" +
                 "· 按官方 index.json 清单逐项校验，只补缺失/大小不符的文件\n" +
@@ -943,8 +949,8 @@ namespace WuWaSwitch
             }
             _buttonHoverAnim += ((_hoverButton && !_busy ? 1f : 0f) - _buttonHoverAnim) * Math.Min(1f, dt * 15f);
             _buttonPressAnim += ((_pressButton ? 1f : 0f) - _buttonPressAnim) * Math.Min(1f, dt * 24f);
-            _launcherHoverAnim += ((_hoverLauncher && !_busy ? 1f : 0f) - _launcherHoverAnim) * Math.Min(1f, dt * 15f);
-            _launcherPressAnim += ((_pressLauncher ? 1f : 0f) - _launcherPressAnim) * Math.Min(1f, dt * 24f);
+            _updateHoverAnim += ((_hoverUpdate && !_busy ? 1f : 0f) - _updateHoverAnim) * Math.Min(1f, dt * 15f);
+            _updatePressAnim += ((_pressUpdate ? 1f : 0f) - _updatePressAnim) * Math.Min(1f, dt * 24f);
             _gachaHoverAnim += ((_hoverGacha && !_busy ? 1f : 0f) - _gachaHoverAnim) * Math.Min(1f, dt * 15f);
             _accountHoverAnim += ((_hoverAccount && !_busy ? 1f : 0f) - _accountHoverAnim) * Math.Min(1f, dt * 15f);
             _accountRefreshHoverAnim += ((_hoverAccountRefresh ? 1f : 0f) - _accountRefreshHoverAnim) * Math.Min(1f, dt * 16f);
@@ -953,8 +959,8 @@ namespace WuWaSwitch
             _minHoverAnim += ((_hoverMin ? 1f : 0f) - _minHoverAnim) * Math.Min(1f, dt * 16f);
             bool moving = Math.Abs(_buttonHoverAnim - (_hoverButton && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_buttonPressAnim - (_pressButton ? 1f : 0f)) > 0.004f ||
-                Math.Abs(_launcherHoverAnim - (_hoverLauncher && !_busy ? 1f : 0f)) > 0.004f ||
-                Math.Abs(_launcherPressAnim - (_pressLauncher ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_updateHoverAnim - (_hoverUpdate && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_updatePressAnim - (_pressUpdate ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_gachaHoverAnim - (_hoverGacha && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_accountHoverAnim - (_hoverAccount && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_accountRefreshHoverAnim - (_hoverAccountRefresh ? 1f : 0f)) > 0.004f ||
@@ -982,9 +988,11 @@ namespace WuWaSwitch
                 StartHomeAccountRefresh();
             if (!_integrityBusy && (DateTime.UtcNow - _lastIntegrityUtc).TotalSeconds >= IntegrityRefreshSeconds)
                 StartIntegrityCheck();
+            if (!_updateCheckBusy && (DateTime.UtcNow - _lastUpdateCheckUtc).TotalSeconds >= UpdateCheckSeconds)
+                StartUpdateCheck();
             // Animate interactions smoothly, but do not keep a full GDI+ repaint running
             // continuously while the window is sitting idle or minimized.
-            if (WindowState != FormWindowState.Minimized && (moving || now - _lastPaint > 0.32))
+            if (WindowState != FormWindowState.Minimized && (moving || now - _lastPaint > 0.13))
             {
                 _lastPaint = now;
                 Invalidate();
@@ -1000,7 +1008,7 @@ namespace WuWaSwitch
             p.ButtonA = accentA;
             p.ButtonB = accentB;
             p.Enabled = true;
-            p.LauncherEnabled = false;
+            p.UpdateEnabled = false;
             p.Pulse = false;
             if (_status == null)
             {
@@ -1078,10 +1086,10 @@ namespace WuWaSwitch
                 else
                 {
                     p.Enabled = true;
-                    p.LauncherEnabled = true;
+                    p.UpdateEnabled = true;
                     p.ButtonText = "启动" + selectedName + "游戏  →";
                     p.StatusTitle = "一切就绪 · 当前为" + activeName;
-                    p.StatusDetail = "直接运行 Client-Win64-Shipping.exe -krqlv=" + tier + "，跳过官方启动器；更新请用右侧按钮。";
+                    p.StatusDetail = "直接运行 Client-Win64-Shipping.exe -krqlv=" + tier + "；资源下载与版本更新全部由本软件完成。";
                 }
                 return p;
             }
@@ -1096,7 +1104,7 @@ namespace WuWaSwitch
             }
             else
             {
-                p.LauncherEnabled = true;
+                p.UpdateEnabled = true;
                 p.StatusTitle = "准备从" + activeName + "切换到" + selectedName;
                 p.StatusDetail = "启动时自动切换唯一活动入口，再以 -krqlv=" + tier + " 直接运行" + selectedName + "客户端；另一版本保持不变。";
             }
@@ -1110,6 +1118,89 @@ namespace WuWaSwitch
             Graphics g = e.Graphics;
             g.ScaleTransform(_scale, _scale);
             RenderScene(g, _clock.Elapsed.TotalSeconds);
+        }
+
+
+        /// <summary>Procedural "launcher-style" animated backdrop: drifting aurora glows + a slow light sweep.</summary>
+        private void DrawAnimatedBackdrop(Graphics g, double now)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                double phase = now * (0.045 + i * 0.012) + i * 2.1;
+                float cx = (float)(BaseW * (0.5 + 0.42 * Math.Sin(phase)));
+                float cy = (float)(BaseH * (0.34 + 0.20 * Math.Cos(phase * 0.73 + i)));
+                float radius = 280f + 80f * (float)Math.Sin(phase * 0.6 + i);
+                Color tint = i == 0 ? Palette.CnA : (i == 1 ? Palette.GlA : Color.FromArgb(92, 106, 224));
+                int alpha = 9 + (int)(8 * (0.5 + 0.5 * Math.Sin(phase)));
+                Draw.FillGlow(g, cx, cy, radius, tint, alpha);
+            }
+            float sweepX = (float)((now * 24.0) % (BaseW + 520.0)) - 260f;
+            RectangleF band = new RectangleF(sweepX - 170f, 0f, 340f, BaseH);
+            using (LinearGradientBrush sweep = new LinearGradientBrush(band,
+                Color.FromArgb(0, 120, 190, 255), Color.FromArgb(13, 120, 190, 255), 0f))
+            {
+                sweep.SetSigmaBellShape(0.5f);
+                g.FillRectangle(sweep, band);
+            }
+        }
+
+        /// <summary>Startup/periodic check of the official index.json; versions are never hardcoded.</summary>
+        private void StartUpdateCheck()
+        {
+            if (_updateCheckBusy) return;
+            _updateCheckBusy = true;
+            _lastUpdateCheckUtc = DateTime.UtcNow;
+            Srv region = _selected;
+            string tier = GetLaunchTier(region);
+            Thread worker = new Thread(delegate()
+            {
+                string hint = "";
+                bool badge = false;
+                try
+                {
+                    string clientDir = ResourcePackPlanner.ResolveClientDir(_manager.Options, region);
+                    string appId = ResourcePackPlanner.LocalAppId(clientDir);
+                    if (String.IsNullOrEmpty(appId)) appId = region == Srv.China ? "10003" : "50004";
+                    OfficialChannel channel = OfficialChannelReader.Read(_manager.Options.LauncherDir(region), appId);
+                    OfficialIndex index = ResourcePackPlanner.FetchIndex(channel);
+                    PackInfo pre = null;
+                    index.PredownloadPacks.TryGetValue(tier, out pre);
+                    PackInfo live = index.Pack(tier);
+                    string liveVersion = live == null ? "未知" : live.Version;
+                    if (pre != null && live != null &&
+                        !String.Equals(live.Version, pre.Version, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hint = "发现 " + pre.Version + " 预下载  ·  正式版 " + liveVersion + "  ·  点右侧「更新」一键处理";
+                        badge = true;
+                    }
+                    else if (pre != null && live != null &&
+                        String.Equals(live.Version, pre.Version, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hint = pre.Version + " 已正式开放  ·  点右侧「更新」完成增量应用";
+                        badge = true;
+                    }
+                    else hint = "已是最新正式版本 " + liveVersion + "  ·  更新由本软件完成";
+                }
+                catch (Exception ex)
+                {
+                    hint = "官方资源通道暂不可用：" + ex.Message;
+                }
+                string result = hint;
+                bool showBadge = badge;
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        _updateHint = result;
+                        _updateBadge = showBadge;
+                        _updateCheckBusy = false;
+                        Invalidate();
+                    }));
+                }
+                catch { _updateCheckBusy = false; }
+            });
+            worker.IsBackground = true;
+            worker.Start();
         }
 
         private void RenderScene(Graphics g, double now)
@@ -1127,6 +1218,7 @@ namespace WuWaSwitch
             Draw.FillGlow(g, 120f, 205f, 520f, Palette.CnA, (int)(42f * cnEnergy));
             Draw.FillGlow(g, 1045f, 230f, 550f, Palette.GlA, (int)(48f * glEnergy));
             Draw.FillGlow(g, 580f, 690f, 520f, Color.FromArgb(92, 106, 224), 19);
+            DrawAnimatedBackdrop(g, now);
 
             foreach (Star star in _stars)
             {
@@ -1149,7 +1241,7 @@ namespace WuWaSwitch
             DrawCard(g, Srv.Global, _glRect, now);
             DrawStatusPanel(g, p, now);
             DrawPrimaryButton(g, p, now);
-            DrawLauncherButton(g, p, now);
+            DrawUpdateButton(g, p, now);
             DrawFooter(g);
 
             using (GraphicsPath outline = Draw.RoundRect(0.8f, 0.8f, BaseW - 1.6f, BaseH - 1.6f, 25.5f))
@@ -1797,16 +1889,16 @@ namespace WuWaSwitch
                 }
             }
             string tier = _status != null ? GetLaunchTier(_selected) : "uhd";
-            Draw.TextCenter(g, "直启 -krqlv=" + tier + "  ·  更新请用官方启动器", Fonts.Footer, Palette.Muted,
+            Draw.TextCenter(g, "直启 -krqlv=" + tier + "  ·  更新请用右侧按钮", Fonts.Footer, Palette.Muted,
                 new RectangleF(760f, rect.Bottom + 8f, 356f, 20f));
         }
 
-        private void DrawLauncherButton(Graphics g, Presentation p, double now)
+        private void DrawUpdateButton(Graphics g, Presentation p, double now)
         {
-            RectangleF rect = _launcherRect;
-            bool enabled = p.LauncherEnabled && !_busy;
-            float hover = enabled ? _launcherHoverAnim : 0f;
-            float press = _pressLauncher ? _launcherPressAnim : 0f;
+            RectangleF rect = _updateRect;
+            bool enabled = p.UpdateEnabled && !_busy;
+            float hover = enabled ? _updateHoverAnim : 0f;
+            float press = _pressUpdate ? _updatePressAnim : 0f;
             RectangleF drawRect = new RectangleF(rect.X, rect.Y + press * 1.6f, rect.Width, rect.Height);
             using (GraphicsPath path = Draw.RoundRect(drawRect, 19f))
             {
@@ -1818,7 +1910,7 @@ namespace WuWaSwitch
                         g.FillPath(fill, path);
                     using (Pen border = new Pen(Palette.Alpha(Palette.Mix(p.ButtonA, Color.White, hover * 0.2f), (int)(135f + hover * 80f)), 1.2f))
                         g.DrawPath(border, path);
-                    Draw.TextCenter(g, "官方启动器", Fonts.SmallButton, Palette.Mix(p.ButtonA, Color.White, 0.42f + hover * 0.3f), drawRect);
+                    Draw.TextCenter(g, "更新", Fonts.SmallButton, Palette.Mix(p.ButtonA, Color.White, 0.42f + hover * 0.3f), drawRect);
                 }
                 else
                 {
@@ -1826,16 +1918,25 @@ namespace WuWaSwitch
                         g.FillPath(fill, path);
                     using (Pen border = new Pen(Color.FromArgb(43, 55, 81), 1.1f))
                         g.DrawPath(border, path);
-                    Draw.TextCenter(g, "官方启动器", Fonts.SmallButton, Color.FromArgb(104, 119, 146), drawRect);
+                    Draw.TextCenter(g, "更新", Fonts.SmallButton, Color.FromArgb(104, 119, 146), drawRect);
                 }
+            }
+            if (_updateBadge)
+            {
+                float pulse = 0.62f + 0.38f * (float)Math.Sin(now * 3.0);
+                using (SolidBrush dot = new SolidBrush(Palette.Alpha(Palette.Success, (int)(255f * pulse))))
+                    g.FillEllipse(dot, rect.Right - 14f, rect.Y + 10f, 9f, 9f);
             }
         }
 
         private void DrawFooter(Graphics g)
         {
-            using (SolidBrush dot = new SolidBrush(Color.FromArgb(156, Palette.Amber)))
+            Color dotColor = _updateBadge ? Palette.Success : Palette.Amber;
+            using (SolidBrush dot = new SolidBrush(Color.FromArgb(_updateBadge ? 220 : 156, dotColor)))
                 g.FillEllipse(dot, 45f, 816f, 5f, 5f);
-            Draw.Text(g, "非官方本地管理工具  ·  不修改官方启动器文件", Fonts.Footer, Palette.Muted, 58f, 810f);
+            string footerHint = String.IsNullOrEmpty(_updateHint)
+                ? "启动即自动核对官方版本  ·  更新由本软件完成" : _updateHint;
+            Draw.Text(g, footerHint, Fonts.Footer, _updateBadge ? Palette.Mix(Palette.Success, Palette.TextSoft, 0.35f) : Palette.Muted, 58f, 810f);
             Draw.TextRight(g, "←  →  选择      Enter  启动      F5  刷新状态与账号", Fonts.Footer, Palette.Muted, 1116f, 810f);
         }
 
@@ -1856,12 +1957,12 @@ namespace WuWaSwitch
                 _hoverTier = IndexOf(hoverTierRegion) * 3 + Array.IndexOf(LaunchTierNames, hoverTierName);
             Presentation presentation = BuildPresentation();
             bool buttonUnder = _primaryRect.Contains(p) && presentation.Enabled;
-            bool launcherUnder = _launcherRect.Contains(p) && presentation.LauncherEnabled;
+            bool updateUnder = _updateRect.Contains(p) && presentation.UpdateEnabled;
             _hoverButton = buttonUnder;
-            _hoverLauncher = launcherUnder;
+            _hoverUpdate = updateUnder;
             if (!buttonUnder && _pressButton) _pressButton = false;
-            if (!launcherUnder && _pressLauncher) _pressLauncher = false;
-            if (buttonUnder || launcherUnder || _hoverGacha || _hoverSettings || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
+            if (!updateUnder && _pressUpdate) _pressUpdate = false;
+            if (buttonUnder || updateUnder || _hoverGacha || _hoverSettings || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
                 Cursor = Cursors.Hand;
             else if (p.Y < 104f)
                 Cursor = Cursors.SizeAll;
@@ -1875,8 +1976,8 @@ namespace WuWaSwitch
             _hoverCard = -1;
             _hoverButton = false;
             _pressButton = false;
-            _hoverLauncher = false;
-            _pressLauncher = false;
+            _hoverUpdate = false;
+            _pressUpdate = false;
             _hoverClose = false;
             _hoverMin = false;
             _hoverGacha = false;
@@ -1899,9 +2000,9 @@ namespace WuWaSwitch
                 if (BuildPresentation().Enabled) _pressButton = true;
                 return;
             }
-            if (_launcherRect.Contains(p))
+            if (_updateRect.Contains(p))
             {
-                if (BuildPresentation().LauncherEnabled) _pressLauncher = true;
+                if (BuildPresentation().UpdateEnabled) _pressUpdate = true;
                 return;
             }
             if (_gachaRect.Contains(p)) { OpenGacha(); return; }
@@ -1920,17 +2021,17 @@ namespace WuWaSwitch
             if (e.Button != MouseButtons.Left) return;
             PointF p = DesignPoint(e.Location);
             bool launchPressed = _pressButton;
-            bool launcherPressed = _pressLauncher;
+            bool updatePressed = _pressUpdate;
             _pressButton = false;
-            _pressLauncher = false;
+            _pressUpdate = false;
             if (launchPressed && _primaryRect.Contains(p))
             {
                 TriggerPrimary();
                 return;
             }
-            if (launcherPressed && _launcherRect.Contains(p))
+            if (updatePressed && _updateRect.Contains(p))
             {
-                TriggerLauncher();
+                TriggerUpdate();
                 return;
             }
             if (_busy) return;
@@ -2114,7 +2215,7 @@ namespace WuWaSwitch
             _busyText = text;
             _busyDetail = "";
             _pressButton = false;
-            _pressLauncher = false;
+            _pressUpdate = false;
             Cursor = Cursors.WaitCursor;
             Invalidate();
             Application.DoEvents();
@@ -2214,7 +2315,7 @@ namespace WuWaSwitch
         {
             if (_busy || _status == null || !_status.GameRunning) return;
             string name = _status.ActiveKey == null ? "游戏" : Regions.DisplayName(Regions.Parse(_status.ActiveKey));
-            DialogResult answer = MessageBox.Show(this,
+            DialogResult answer = ModernMessageBox.Show(this,
                 "即将结束" + name + "游戏客户端及其辅助进程。\n\n" +
                 "· 未保存的游戏进度可能丢失\n" +
                 "· 只结束游戏进程树，不会关闭官方启动器、更新器或反作弊服务\n\n确认要强制关闭游戏吗？",
@@ -2251,7 +2352,7 @@ namespace WuWaSwitch
             if (result.AccessDenied || result.RemainingMain.Count > 0)
             {
                 string pending = result.RemainingMain.Count > 0 ? String.Join("、", result.RemainingMain.ToArray()) : "游戏主进程";
-                DialogResult elevate = MessageBox.Show(this,
+                DialogResult elevate = ModernMessageBox.Show(this,
                     "普通权限未能结束受保护的游戏进程：" + pending + "。\n\n" +
                     "是否请求管理员权限并强制结束？\nWindows 将显示权限确认窗口；取消授权则不会结束任何进程。",
                     "需要管理员权限", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1);
@@ -2304,66 +2405,22 @@ namespace WuWaSwitch
             return false;
         }
 
-        private void TriggerLauncher()
+        private void TriggerUpdate()
         {
             if (_busy) return;
-            RefreshStatus(false);
-            Presentation p = BuildPresentation();
-            if (!p.LauncherEnabled || _status == null || !_status.IsReady) return;
-            if (_status.GameRunning || _status.UpdaterRunning || _status.LauncherRunning)
-            {
-                RefreshStatus(false);
-                return;
-            }
-            Srv target = _selected;
-            string targetKey = Regions.Key(target);
-            bool launched = false;
             try
             {
-                if (!String.Equals(_status.ActiveKey, targetKey, StringComparison.OrdinalIgnoreCase))
-                {
-                    SetBusy("正在切换到" + Regions.DisplayName(target) + "…");
-                    ManagerStatus switched = _manager.SwitchTo(target);
-                    _status = switched;
-                    _selected = target;
-                    _autoFollowActive = false;
-                    RefreshStatus(true);
-                }
-                if (_status.GameRunning)
-                {
-                    ShowInfo("游戏正在运行", "检测到游戏已经启动，本次不会重复打开官方启动器。", MessageBoxIcon.Information);
-                    return;
-                }
-                SetBusy("正在打开" + Regions.DisplayName(target) + "官方启动器…");
-                _manager.LaunchOfficial(target);
-                launched = true;
-            }
-            catch (SwitchException ex)
-            {
-                _manager.Log("UI LAUNCHER blocked: " + ex.Message);
-                ClearBusy();
-                RefreshStatus(false);
-                ShowInfo("操作未完成", ex.Message, MessageBoxIcon.Warning);
-                return;
+                using (UpdateForm form = new UpdateForm(_manager.Options, _selected, GetLaunchTier(_selected)))
+                    form.ShowDialog(this);
+                StartIntegrityCheck();
+                StartUpdateCheck();
             }
             catch (Exception ex)
             {
-                _manager.Log("UI LAUNCHER error: " + ex);
-                ClearBusy();
-                RefreshStatus(false);
-                ShowInfo("操作未完成", "发生了意外错误：" + ex.Message + "\n\n详细信息已写入管理日志。", MessageBoxIcon.Error);
-                return;
+                _manager.Log("UI UPDATE error: " + ex);
+                ShowInfo("无法打开更新中心", ex.Message, MessageBoxIcon.Warning);
             }
-            finally
-            {
-                if (_busy) ClearBusy();
-                RefreshStatus(false);
-            }
-            if (launched)
-            {
-                Thread.Sleep(280);
-                RefreshStatus(false);
-            }
+            Invalidate();
         }
 
         private void RunMigration()
@@ -2381,10 +2438,10 @@ namespace WuWaSwitch
                 return;
             }
             Srv initial = _selected;
-            DialogResult answer = MessageBox.Show(this,
+            DialogResult answer = ModernMessageBox.Show(this,
                 "首次整理会把国服、国际服的游戏数据分别移入统一管理区，并在两个官方启动器目录中建立可切换的目录入口。\n\n" +
                 "· 不会删除游戏文件，也不会改动官方启动器程序\n· 当前生效版本：" + Regions.DisplayName(initial) + "\n" +
-                "· 以后请从本工具启动版本，由对应官方启动器完成登录与更新\n\n确认现在整理吗？",
+                "· 以后请从本工具启动版本，资源下载与版本更新全部由本软件完成\n\n确认现在整理吗？",
                 "首次整理目录", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
             if (answer != DialogResult.Yes) return;
             Srv detected = GuessInitialRegion();
@@ -2398,7 +2455,7 @@ namespace WuWaSwitch
                 _autoFollowActive = false;
                 ClearBusy();
                 RefreshStatus(true);
-                ShowInfo("目录整理完成", "现在由唯一的当前目录入口指向" + Regions.DisplayName(initial) + "。\n\n点击“启动" + Regions.DisplayName(initial) + "官方启动器”即可开始使用。以后切换版本前，请先退出正在运行的官方启动器；工具会重新指向所选版本，不会覆盖另一服的数据。", MessageBoxIcon.Information);
+                ShowInfo("目录整理完成", "现在由唯一的当前目录入口指向" + Regions.DisplayName(initial) + "。\n\n点击“启动游戏”即可开始使用，资源下载与版本更新请点右侧「更新」按钮。以后切换版本前，请先退出正在运行的官方启动器；工具会重新指向所选版本，不会覆盖另一服的数据。", MessageBoxIcon.Information);
             }
             catch (SwitchException ex)
             {
@@ -2419,7 +2476,7 @@ namespace WuWaSwitch
         private void ShowInfo(string title, string message, MessageBoxIcon icon)
         {
             if (!Visible) return;
-            MessageBox.Show(this, message, title, MessageBoxButtons.OK, icon);
+            ModernMessageBox.Show(this, message, title, MessageBoxButtons.OK, icon);
         }
 
         public void SavePreview(string path, string selectedOverride)
@@ -2528,6 +2585,38 @@ namespace WuWaSwitch
                 catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
                 return;
             }
+            if (args.Length >= 2 && args[0] == "--dialog-preview")
+            {
+                try { ModernDialogForm.SavePreview(args[1], args.Length >= 3 ? args[2] : "question"); }
+                catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
+                return;
+            }
+            if (args.Length >= 1 && args[0] == "--dialog-selftest")
+            {
+                try
+                {
+                    System.Windows.Forms.Timer auto = new System.Windows.Forms.Timer();
+                    auto.Interval = 800;
+                    auto.Tick += delegate(object sender, EventArgs e)
+                    {
+                        auto.Stop();
+                        Form active = Form.ActiveForm;
+                        if (active != null) active.DialogResult = DialogResult.No;
+                    };
+                    auto.Start();
+                    DialogResult result = ModernMessageBox.Show(null,
+                        "现代化弹窗自检：本窗口会自动关闭，用于验证显示、淡入与关闭流程。",
+                        "现代化弹窗自检", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                    auto.Dispose();
+                    Environment.ExitCode = result == DialogResult.No ? 0 : 1;
+                }
+                catch (Exception ex)
+                {
+                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "wuwa-dialog-selftest.error.txt"), ex.ToString());
+                    Environment.ExitCode = 2;
+                }
+                return;
+            }
             try
             {
                 Application.Run(new MainForm());
@@ -2535,7 +2624,7 @@ namespace WuWaSwitch
             catch (Exception ex)
             {
                 try { new Manager(ManagerOptions.Defaults()).Log("FATAL UI: " + ex); } catch { }
-                MessageBox.Show("双服切换台遇到无法恢复的错误：\n\n" + ex.Message, "鸣潮 · 双服切换台", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ModernMessageBox.Show("双服切换台遇到无法恢复的错误：\n\n" + ex.Message, "鸣潮 · 双服切换台", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
