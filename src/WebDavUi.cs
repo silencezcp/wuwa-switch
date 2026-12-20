@@ -73,7 +73,7 @@ namespace WuWaSwitch
             Controls.Add(_auto);
 
             _credentialNote = new Label();
-            _credentialNote.Text = "坚果云：账户信息 → 安全选项 → 第三方应用管理 → 添加应用密码；密码经 DPAPI 加密保存在本机，不会明文写入。";
+            _credentialNote.Text = "坚果云：账户信息 → 设置 → 第三方应用管理 → 添加应用密码；密码经 DPAPI 加密保存在本机，不会明文写入。";
             _credentialNote.Font = new Font(SmallFont.FontFamily, SmallFont.Size * _scale, SmallFont.Style, GraphicsUnit.Pixel);
             _credentialNote.ForeColor = Palette.Muted;
             _credentialNote.BackColor = Color.Transparent;
