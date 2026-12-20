@@ -185,6 +185,26 @@ internal static class IncrementalApplyTests
         Assert(refused, "apply refuses to run with a corrupt predownload cache");
     }
 
+    private static void TestLocalCache(string root)
+    {
+        string game = MakeGame(Path.Combine(root, "local"));
+        string cache = Cache(game, "uhd");
+        Assert(IncrementalApplyPlanner.BuildLocalPack(game, "uhd", "3.9.0", "3.8.0", "") == null,
+            "local cache planner returns null when no predownload manifest exists");
+        Write(Path.Combine(cache, "gameResources.json"), Manifest("hello", false));
+        Write(Path.Combine(cache, "Client", "Content", "UHD", "a.pak"), "hello");
+        ApplyPackPlan plan = IncrementalApplyPlanner.BuildLocalPack(game, "uhd", "3.9.0", "3.8.0", "");
+        Assert(plan != null && plan.Version == "3.9.0" && plan.FromVersion == "3.8.0" && plan.OfficialOpen,
+            "local cache planner builds an offline apply plan from gameResources.json");
+        Assert(plan != null && plan.Missing.Count == 0 && plan.FullFiles.Count == 1,
+            "local cache planner verifies cached files without the launcher");
+        ApplyPackResult result = IncrementalApplier.Apply(plan, false, null);
+        Assert(result.Failed == 0 && result.Migrated == 1,
+            "local cache can be applied without any official index");
+        Assert(ResourcePackPlanner.LocalBundleVersion(game, "uhd") == "3.9.0",
+            "local cache apply registers the new bundle version");
+    }
+
     public static int Run()
     {
         Console.WriteLine();
@@ -196,6 +216,7 @@ internal static class IncrementalApplyTests
             TestManifestParse();
             TestPlanner(root);
             TestApply(root);
+            TestLocalCache(root);
         }
         catch (Exception ex)
         {

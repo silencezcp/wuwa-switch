@@ -25,7 +25,7 @@ try {
         /resource:assets\account-icons\stored.png,WuWaSwitch.account.stored.png `
         /resource:assets\account-icons\battlepass.png,WuWaSwitch.account.battlepass.png `
         /out:build\WuWaSwitch.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll `
-        src\AssemblyInfo.cs src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\IncrementalApply.cs src\Program.cs src\ModernDialog.cs src\PredownloadUi.cs src\GachaUi.cs src\AccountUi.cs src\SettingsUi.cs src\DockUi.cs
+        src\AssemblyInfo.cs src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\IncrementalApply.cs src\Program.cs src\ModernDialog.cs src\PredownloadUi.cs src\GameUpdate.cs src\GachaUi.cs src\AccountUi.cs src\SettingsUi.cs src\DockUi.cs
     if ($LASTEXITCODE -ne 0) { throw 'UI compilation failed' }
 
     & build\WuWaSwitch.Tests.exe

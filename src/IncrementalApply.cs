@@ -329,7 +329,78 @@ namespace WuWaSwitch
             }
             plan.Manifest = ApplyManifest.Parse(json);
             plan.Groups = plan.Manifest.Groups;
+            FillApplyPlan(plan);
+            return plan;
+        }
 
+        /// <summary>
+        /// Builds an apply plan purely from a predownload cache already on disk. This is used
+        /// when the official index no longer carries a predownload section (maintenance is
+        /// over) but the local launcherDownload cache still holds the full update payload.
+        /// Returns null when this pack has no usable local predownload content.
+        /// </summary>
+        public static ApplyPackPlan BuildLocalPack(string clientDir, string name, string version,
+            string fromVersion, string hpatchzPath)
+        {
+            name = (name ?? "").Trim().ToLowerInvariant();
+            version = (version ?? "").Trim();
+            if (String.IsNullOrEmpty(name) || String.IsNullOrEmpty(version)) return null;
+            string cacheDir = Path.GetFullPath(Path.Combine(
+                ResourcePackPlanner.OfficialPredownloadRoot(clientDir), name, version));
+            string manifestPath = Path.Combine(cacheDir, "gameResources.json");
+            if (!File.Exists(manifestPath)) return null;
+            ApplyPackPlan plan = new ApplyPackPlan();
+            plan.Name = name;
+            plan.Version = version;
+            plan.FromVersion = fromVersion ?? "";
+            plan.ClientDir = Path.GetFullPath(clientDir);
+            plan.CacheDir = cacheDir;
+            plan.StagingDir = Path.Combine(cacheDir, "wuwa-switch-staging");
+            plan.HpatchzPath = hpatchzPath ?? "";
+            plan.OfficialOpen = true; // only called once the official live version matches
+            try { plan.Manifest = ApplyManifest.Parse(File.ReadAllText(manifestPath, Encoding.UTF8)); }
+            catch { return null; }
+            plan.Groups = plan.Manifest.Groups;
+            RecoverCachedUrls(plan);
+            FillApplyPlan(plan);
+            return plan;
+        }
+
+        /// <summary>Best-effort recovery of CDN base URLs from the cached plan for fallback downloads.</summary>
+        private static void RecoverCachedUrls(ApplyPackPlan plan)
+        {
+            try
+            {
+                string file = Path.Combine(plan.CacheDir, "wuwa-switch-plan.json");
+                if (!File.Exists(file)) return;
+                IDictionary<string, object> root = JsonCodec.Object(
+                    JsonCodec.Parse(File.ReadAllText(file, Encoding.UTF8)), "预下载计划");
+                plan.CdnUrl = JsonCodec.Str(root, "cdnUrl");
+                object files;
+                if (root.TryGetValue("files", out files))
+                {
+                    foreach (object item in files as IEnumerable<object> ?? new object[0])
+                    {
+                        IDictionary<string, object> entry = item as IDictionary<string, object>;
+                        if (entry == null) continue;
+                        string url = JsonCodec.Str(entry, "url");
+                        string dest = JsonCodec.Str(entry, "dest").Replace('\\', '/');
+                        if (!String.IsNullOrEmpty(url) && !String.IsNullOrEmpty(dest) &&
+                            url.EndsWith(dest, StringComparison.OrdinalIgnoreCase))
+                        {
+                            plan.PatchBaseUrl = url.Substring(0, url.Length - dest.Length);
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+            if (String.IsNullOrEmpty(plan.PatchBaseUrl)) plan.PatchBaseUrl = plan.CdnUrl;
+        }
+
+        /// <summary>Verifies every cached resource/diff against the manifest before applying.</summary>
+        private static void FillApplyPlan(ApplyPackPlan plan)
+        {
             HashSet<string> fullDests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (ApplyFileEntry file in plan.Manifest.Resources)
             {
@@ -371,7 +442,6 @@ namespace WuWaSwitch
                 plan.Warning = "未找到官方 hpatchz.exe，差分组将回退为下载完整文件。";
             else if (!plan.OfficialOpen)
                 plan.Warning = "官方正式版本尚未切到 " + plan.Version + "，请在维护结束后再应用。";
-            return plan;
         }
     }
 
@@ -640,7 +710,13 @@ namespace WuWaSwitch
 
         private static void RegisterVersion(ApplyPackPlan plan)
         {
-            string file = Path.Combine(plan.ClientDir, "launcherDownloadConfig.json");
+            RegisterBundleVersion(plan.ClientDir, plan.Name, plan.Version);
+        }
+
+        /// <summary>Registers a freshly installed official version in launcherDownloadConfig.json.</summary>
+        public static void RegisterBundleVersion(string clientDir, string packName, string version)
+        {
+            string file = Path.Combine(clientDir, "launcherDownloadConfig.json");
             if (!File.Exists(file)) return;
             string json = File.ReadAllText(file, Encoding.UTF8);
             IDictionary<string, object> root = JsonCodec.Object(JsonCodec.Parse(json), "本地下载配置");
@@ -656,8 +732,8 @@ namespace WuWaSwitch
                 if (!bundle.TryGetValue("resourcePacks", out packs)) continue;
                 bool contains = false;
                 foreach (object item in packs as IEnumerable<object> ?? new object[0])
-                    if (String.Equals(item as string, plan.Name, StringComparison.OrdinalIgnoreCase)) contains = true;
-                if (contains) bundle["version"] = plan.Version;
+                    if (String.Equals(item as string, packName, StringComparison.OrdinalIgnoreCase)) contains = true;
+                if (contains) bundle["version"] = version;
             }
             string temp = file + ".wuwa-apply.tmp";
             File.WriteAllText(temp, JsonCodec.Stringify(root), new UTF8Encoding(false));

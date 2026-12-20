@@ -243,6 +243,22 @@ internal static class ResourcePackTests
                 "plan file records whether the official launcherDownload layout is used");
             Assert(!pre.OfficialLayout, "explicit cache root still uses the isolated cache");
 
+            // A completed predownload keeps the official manifest next to its files:
+            // re-opening the window must not hit the CDN or re-hash tens of GiB.
+            string localCache = Path.Combine(client, "launcherDownload", "uhd", "3.9.0");
+            Directory.CreateDirectory(Path.Combine(localCache, "Client", "Content", "UHD"));
+            File.WriteAllText(Path.Combine(localCache, "gameResources.json"),
+                Encoding.UTF8.GetString(mixedManifest), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(localCache, "Client", "Content", "UHD", "c.pak"), "123456789012");
+            File.WriteAllText(Path.Combine(localCache, "3.8.0_3.9.0_group_0.krpdiff"), "1234567890123");
+            Func<string, byte[]> networkMustFail = delegate(string u) { throw new Exception("network must not be used"); };
+            int cacheProgressCalls = 0;
+            ResourcePlan cached = ResourcePackPlanner.BuildPredownloadPack(index, Region.China, "uhd", client,
+                null, null, networkMustFail, false, delegate(string s) { cacheProgressCalls++; });
+            Assert(cached.FileCount == 2 && cached.Items.Count == 0,
+                "completed predownload verifies from cached manifest without network or full MD5");
+            Assert(cacheProgressCalls > 0, "predownload plan reports cache verification progress");
+
             bool md5Guard = false;
             PackInfo strict = index.Pack("uhd");
             OfficialIndex strictIndex = OfficialIndex.Parse(IndexJson(true), "fixture");

@@ -176,6 +176,7 @@ namespace WuWaSwitch
     {
         public bool Enabled;
         public bool UpdateEnabled;
+        public bool UpdateMode;
         public string ButtonText;
         public string StatusTitle;
         public string StatusDetail;
@@ -207,8 +208,8 @@ namespace WuWaSwitch
         private readonly float[] _selectAnim = new float[2];
         private float _buttonHoverAnim;
         private float _buttonPressAnim;
-        private float _updateHoverAnim;
-        private float _updatePressAnim;
+        private float _predownloadHoverAnim;
+        private float _predownloadPressAnim;
         private float _gachaHoverAnim;
         private float _accountHoverAnim;
         private float _closeHoverAnim;
@@ -216,8 +217,8 @@ namespace WuWaSwitch
         private int _hoverCard = -1;
         private bool _hoverButton;
         private bool _pressButton;
-        private bool _hoverUpdate;
-        private bool _pressUpdate;
+        private bool _hoverPredownload;
+        private bool _pressPredownload;
         private bool _hoverGacha;
         private bool _hoverAccount;
         private bool _hoverClose;
@@ -248,17 +249,23 @@ namespace WuWaSwitch
         private const double IntegrityRefreshSeconds = 300.0;
         private string _updateHint = "";
         private bool _updateBadge;
+        private bool _updateCheckDone;
+        private string _liveVersion = "";
+        private string _localVersion = "";
+        private bool _predownloadVisible = true;
+        private bool _previewForceUpdateMode;
         private bool _updateCheckBusy;
         private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
-        private const double UpdateCheckSeconds = 300.0;
+        private const double UpdateCheckSeconds = 60.0;
         private readonly float[] _tierHoverAnim = new float[6];
         private int _hoverTier = -1;
         private const double AccountAutoRefreshSeconds = 300.0;
         private readonly List<Star> _stars = new List<Star>();
         private readonly RectangleF _cnRect = new RectangleF(44f, 294f, 524f, 386f);
         private readonly RectangleF _glRect = new RectangleF(592f, 294f, 524f, 386f);
-        private readonly RectangleF _primaryRect = new RectangleF(760f, 702f, 252f, 74f);
-        private readonly RectangleF _updateRect = new RectangleF(1024f, 702f, 92f, 74f);
+        private readonly RectangleF _primaryRect = new RectangleF(760f, 702f, 248f, 74f);
+        private readonly RectangleF _predownloadRect = new RectangleF(1016f, 702f, 100f, 74f);
+        private const float ButtonRightEdge = 1116f;
         private readonly RectangleF _gachaRect = new RectangleF(760f, 30f, 124f, 36f);
         private readonly RectangleF _accountRect = new RectangleF(624f, 30f, 124f, 36f);
         private readonly RectangleF _settingsRect = new RectangleF(656f, 30f, 92f, 36f);
@@ -267,6 +274,17 @@ namespace WuWaSwitch
         private readonly RectangleF _statusRect = new RectangleF(44f, 702f, 692f, 74f);
         private readonly RectangleF _homeAccountRect = new RectangleF(44f, 100f, 1072f, 124f);
         private readonly RectangleF _homeAccountRefreshRect = new RectangleF(1048f, 138f, 46f, 46f);
+
+        /// <summary>When the predownload window closes, the primary button takes over the freed space.</summary>
+        private RectangleF PrimaryRect
+        {
+            get
+            {
+                return _predownloadVisible ? _primaryRect :
+                    new RectangleF(_primaryRect.X, _primaryRect.Y,
+                        ButtonRightEdge - _primaryRect.X, _primaryRect.Height);
+            }
+        }
 
         private sealed class Star
         {
@@ -949,8 +967,8 @@ namespace WuWaSwitch
             }
             _buttonHoverAnim += ((_hoverButton && !_busy ? 1f : 0f) - _buttonHoverAnim) * Math.Min(1f, dt * 15f);
             _buttonPressAnim += ((_pressButton ? 1f : 0f) - _buttonPressAnim) * Math.Min(1f, dt * 24f);
-            _updateHoverAnim += ((_hoverUpdate && !_busy ? 1f : 0f) - _updateHoverAnim) * Math.Min(1f, dt * 15f);
-            _updatePressAnim += ((_pressUpdate ? 1f : 0f) - _updatePressAnim) * Math.Min(1f, dt * 24f);
+            _predownloadHoverAnim += ((_hoverPredownload && _predownloadVisible && !_busy ? 1f : 0f) - _predownloadHoverAnim) * Math.Min(1f, dt * 15f);
+            _predownloadPressAnim += ((_pressPredownload ? 1f : 0f) - _predownloadPressAnim) * Math.Min(1f, dt * 24f);
             _gachaHoverAnim += ((_hoverGacha && !_busy ? 1f : 0f) - _gachaHoverAnim) * Math.Min(1f, dt * 15f);
             _accountHoverAnim += ((_hoverAccount && !_busy ? 1f : 0f) - _accountHoverAnim) * Math.Min(1f, dt * 15f);
             _accountRefreshHoverAnim += ((_hoverAccountRefresh ? 1f : 0f) - _accountRefreshHoverAnim) * Math.Min(1f, dt * 16f);
@@ -959,8 +977,8 @@ namespace WuWaSwitch
             _minHoverAnim += ((_hoverMin ? 1f : 0f) - _minHoverAnim) * Math.Min(1f, dt * 16f);
             bool moving = Math.Abs(_buttonHoverAnim - (_hoverButton && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_buttonPressAnim - (_pressButton ? 1f : 0f)) > 0.004f ||
-                Math.Abs(_updateHoverAnim - (_hoverUpdate && !_busy ? 1f : 0f)) > 0.004f ||
-                Math.Abs(_updatePressAnim - (_pressUpdate ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_predownloadHoverAnim - (_hoverPredownload && _predownloadVisible && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_predownloadPressAnim - (_pressPredownload ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_gachaHoverAnim - (_hoverGacha && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_accountHoverAnim - (_hoverAccount && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_accountRefreshHoverAnim - (_hoverAccountRefresh ? 1f : 0f)) > 0.004f ||
@@ -997,6 +1015,13 @@ namespace WuWaSwitch
                 _lastPaint = now;
                 Invalidate();
             }
+        }
+
+        /// <summary>True once the official check finds the local bundle behind the live version.</summary>
+        private bool NeedsGameUpdate()
+        {
+            return _updateCheckDone && !String.IsNullOrEmpty(_liveVersion) &&
+                !String.Equals(_localVersion, _liveVersion, StringComparison.OrdinalIgnoreCase);
         }
 
         private Presentation BuildPresentation()
@@ -1087,14 +1112,22 @@ namespace WuWaSwitch
                 {
                     p.Enabled = true;
                     p.UpdateEnabled = true;
-                    p.ButtonText = "启动" + selectedName + "游戏  →";
-                    p.StatusTitle = "一切就绪 · 当前为" + activeName;
-                    p.StatusDetail = "直接运行 Client-Win64-Shipping.exe -krqlv=" + tier + "；资源下载与版本更新全部由本软件完成。";
+                    p.UpdateMode = NeedsGameUpdate();
+                    p.ButtonText = p.UpdateMode ? "更新到 " + _liveVersion + "  →"
+                        : "启动" + selectedName + "游戏  →";
+                    p.StatusTitle = p.UpdateMode ? "本地版本与官方不符 · 点击即更新"
+                        : "一切就绪 · 当前为" + activeName;
+                    p.StatusDetail = p.UpdateMode
+                        ? "本地 " + (String.IsNullOrEmpty(_localVersion) ? "未登记" : _localVersion) +
+                          "，官方正式版 " + _liveVersion + "；已有预下载内容直接用本地缓存更新，否则拉取官方资源包。"
+                        : "直接运行 Client-Win64-Shipping.exe -krqlv=" + tier + "；资源下载与版本更新全部由本软件完成。";
                 }
                 return p;
             }
             p.Enabled = !_status.LauncherRunning;
-            p.ButtonText = "切换并启动" + selectedName + "游戏  →";
+            p.UpdateMode = NeedsGameUpdate();
+            p.ButtonText = p.UpdateMode ? "更新到 " + _liveVersion + "  →"
+                : "切换并启动" + selectedName + "游戏  →";
             if (_status.LauncherRunning)
             {
                 p.ButtonText = "请先退出官方启动器";
@@ -1105,8 +1138,11 @@ namespace WuWaSwitch
             else
             {
                 p.UpdateEnabled = true;
-                p.StatusTitle = "准备从" + activeName + "切换到" + selectedName;
-                p.StatusDetail = "启动时自动切换唯一活动入口，再以 -krqlv=" + tier + " 直接运行" + selectedName + "客户端；另一版本保持不变。";
+                p.StatusTitle = p.UpdateMode ? "所选服务器版本落后 · 先更新再启动"
+                    : "准备从" + activeName + "切换到" + selectedName;
+                p.StatusDetail = p.UpdateMode
+                    ? "本地与官方正式版 " + _liveVersion + " 不符；点主按钮即更新，完成后再切换启动。"
+                    : "启动时自动切换唯一活动入口，再以 -krqlv=" + tier + " 直接运行" + selectedName + "客户端；另一版本保持不变。";
             }
             p.Accent = accentA;
             return p;
@@ -1152,10 +1188,15 @@ namespace WuWaSwitch
             _lastUpdateCheckUtc = DateTime.UtcNow;
             Srv region = _selected;
             string tier = GetLaunchTier(region);
+            bool lastVisible = _predownloadVisible;
             Thread worker = new Thread(delegate()
             {
-                string hint = "";
+                string hint = "正在核对官方版本…";
                 bool badge = false;
+                bool visible = lastVisible; // keep the last known state when the official channel is unreachable
+                bool needUpdate = false;
+                bool success = false;
+                string local = "", live = "";
                 try
                 {
                     string clientDir = ResourcePackPlanner.ResolveClientDir(_manager.Options, region);
@@ -1165,21 +1206,27 @@ namespace WuWaSwitch
                     OfficialIndex index = ResourcePackPlanner.FetchIndex(channel);
                     PackInfo pre = null;
                     index.PredownloadPacks.TryGetValue(tier, out pre);
-                    PackInfo live = index.Pack(tier);
-                    string liveVersion = live == null ? "未知" : live.Version;
-                    if (pre != null && live != null &&
-                        !String.Equals(live.Version, pre.Version, StringComparison.OrdinalIgnoreCase))
+                    PackInfo livePack = index.Pack(tier);
+                    local = ResourcePackPlanner.LocalBundleVersion(clientDir, tier) ?? "";
+                    live = livePack == null ? "" : livePack.Version;
+                    needUpdate = !String.IsNullOrEmpty(live) &&
+                        !String.Equals(local, live, StringComparison.OrdinalIgnoreCase);
+                    // The predownload button only exists during the official window.
+                    visible = index.HasPredownload && pre != null && !String.IsNullOrEmpty(live) &&
+                        !String.Equals(live, pre.Version, StringComparison.OrdinalIgnoreCase);
+                    if (needUpdate)
                     {
-                        hint = "发现 " + pre.Version + " 预下载  ·  正式版 " + liveVersion + "  ·  点右侧「更新」一键处理";
+                        hint = "本地 " + (String.IsNullOrEmpty(local) ? "未登记" : local) + " → 官方正式版 " + live +
+                            "  ·  点主按钮「更新」直接升级";
                         badge = true;
                     }
-                    else if (pre != null && live != null &&
-                        String.Equals(live.Version, pre.Version, StringComparison.OrdinalIgnoreCase))
+                    else if (visible)
                     {
-                        hint = pre.Version + " 已正式开放  ·  点右侧「更新」完成增量应用";
+                        hint = "发现 " + pre.Version + " 预下载  ·  正式版 " + live + "  ·  点右侧「预下载」备资源";
                         badge = true;
                     }
-                    else hint = "已是最新正式版本 " + liveVersion + "  ·  更新由本软件完成";
+                    else hint = "已是最新正式版本 " + live + "  ·  预下载入口已自动收起";
+                    success = true;
                 }
                 catch (Exception ex)
                 {
@@ -1187,12 +1234,23 @@ namespace WuWaSwitch
                 }
                 string result = hint;
                 bool showBadge = badge;
+                bool showPredownload = visible;
+                bool checkedOk = success;
+                string resultLocal = local, resultLive = live;
                 try
                 {
                     BeginInvoke(new Action(delegate
                     {
                         _updateHint = result;
                         _updateBadge = showBadge;
+                        _predownloadVisible = showPredownload;
+                        if (!showPredownload) { _hoverPredownload = false; _pressPredownload = false; }
+                        if (checkedOk)
+                        {
+                            _localVersion = resultLocal;
+                            _liveVersion = resultLive;
+                            _updateCheckDone = true;
+                        }
                         _updateCheckBusy = false;
                         Invalidate();
                     }));
@@ -1232,6 +1290,17 @@ namespace WuWaSwitch
             }
 
             Presentation p = BuildPresentation();
+            if (_previewForceUpdateMode)
+            {
+                p.Enabled = true;
+                p.UpdateEnabled = true;
+                p.UpdateMode = true;
+                p.KillMode = false;
+                p.ButtonText = "更新到 4.0.0  →";
+                p.StatusTitle = "本地版本与官方不符 · 点击即更新";
+                p.StatusDetail = "本地 3.8.0，官方正式版 4.0.0；已有预下载内容直接用本地缓存更新，否则拉取官方资源包。";
+                p.Accent = Palette.Amber;
+            }
             DrawHeader(g, now, p);
             DrawHomeAccountStrip(g, now);
             Draw.Text(g, "选择要启动的服务器", Fonts.Section, Palette.Text, 44f, 236f);
@@ -1241,7 +1310,7 @@ namespace WuWaSwitch
             DrawCard(g, Srv.Global, _glRect, now);
             DrawStatusPanel(g, p, now);
             DrawPrimaryButton(g, p, now);
-            DrawUpdateButton(g, p, now);
+            DrawPredownloadButton(g, p, now);
             DrawFooter(g);
 
             using (GraphicsPath outline = Draw.RoundRect(0.8f, 0.8f, BaseW - 1.6f, BaseH - 1.6f, 25.5f))
@@ -1310,10 +1379,10 @@ namespace WuWaSwitch
             float colW = 167f;
             DrawHomeMetric(g, startX, rect.Y + 20f, _iconEnergy, "结晶波片", energy.ToString("N0"), "/ " + d.MaxEnergy.ToString("N0"),
                 energy >= d.MaxEnergy ? "波片已回满" : (d.EnergyRecoverTime > nowMs ? FormatHomeDuration(d.EnergyRecoverTime - nowMs) + "后回满" : "每 6 分钟恢复 1 点"), accentA, 0);
-            DrawHomeMetric(g, startX + colW, rect.Y + 20f, _iconLiveness, "活跃度", d.Liveness.ToString("N0"), "/ " + d.LivenessMaxCount.ToString("N0"),
-                d.Liveness >= d.LivenessMaxCount ? "今日活跃度已满" : "每日活跃任务", Color.FromArgb(255, 211, 142), 1);
-            DrawHomeMetric(g, startX + colW * 2f, rect.Y + 20f, _iconStore, "结晶波频", d.StoreEnergy.ToString("N0"), "/ " + d.MaxStoreEnergy.ToString("N0"),
-                "溢出波片存储", Color.FromArgb(129, 224, 137), 2);
+            DrawHomeMetric(g, startX + colW, rect.Y + 20f, _iconStore, "结晶波频", d.StoreEnergy.ToString("N0"), "/ " + d.MaxStoreEnergy.ToString("N0"),
+                "溢出波片存储", Color.FromArgb(129, 224, 137), 1);
+            DrawHomeMetric(g, startX + colW * 2f, rect.Y + 20f, _iconLiveness, "活跃度", d.Liveness.ToString("N0"), "/ " + d.LivenessMaxCount.ToString("N0"),
+                d.Liveness >= d.LivenessMaxCount ? "今日活跃度已满" : "每日活跃任务", Color.FromArgb(255, 211, 142), 2);
             DrawHomeMetric(g, startX + colW * 3f, rect.Y + 20f, _iconPass, "先遣电台 · Lv." + d.BattlePass.Level, d.BattlePass.WeekExp.ToString("N0"), "/ " + d.BattlePass.WeekMaxExp.ToString("N0"),
                 "本周经验", Color.FromArgb(244, 200, 143), 3);
             // Live state line beneath the metrics.
@@ -1853,7 +1922,7 @@ namespace WuWaSwitch
 
         private void DrawPrimaryButton(Graphics g, Presentation p, double now)
         {
-            RectangleF rect = _primaryRect;
+            RectangleF rect = PrimaryRect;
             bool enabled = p.Enabled && !_busy;
             float hover = enabled ? _buttonHoverAnim : 0f;
             float press = _pressButton ? _buttonPressAnim : 0f;
@@ -1889,16 +1958,13 @@ namespace WuWaSwitch
                 }
             }
             string tier = _status != null ? GetLaunchTier(_selected) : "uhd";
-            Draw.TextCenter(g, "直启 -krqlv=" + tier + "  ·  更新请用右侧按钮", Fonts.Footer, Palette.Muted,
+            string footHint = "直启 -krqlv=" + tier + "  ·  版本不符时主按钮自动变更新";
+            Draw.TextCenter(g, footHint, Fonts.Footer, Palette.Muted,
                 new RectangleF(760f, rect.Bottom + 8f, 356f, 20f));
         }
 
-        private void DrawUpdateButton(Graphics g, Presentation p, double now)
+        private void DrawSmallButton(Graphics g, Presentation p, RectangleF rect, string text, float hover, float press, bool enabled)
         {
-            RectangleF rect = _updateRect;
-            bool enabled = p.UpdateEnabled && !_busy;
-            float hover = enabled ? _updateHoverAnim : 0f;
-            float press = _pressUpdate ? _updatePressAnim : 0f;
             RectangleF drawRect = new RectangleF(rect.X, rect.Y + press * 1.6f, rect.Width, rect.Height);
             using (GraphicsPath path = Draw.RoundRect(drawRect, 19f))
             {
@@ -1910,7 +1976,7 @@ namespace WuWaSwitch
                         g.FillPath(fill, path);
                     using (Pen border = new Pen(Palette.Alpha(Palette.Mix(p.ButtonA, Color.White, hover * 0.2f), (int)(135f + hover * 80f)), 1.2f))
                         g.DrawPath(border, path);
-                    Draw.TextCenter(g, "更新", Fonts.SmallButton, Palette.Mix(p.ButtonA, Color.White, 0.42f + hover * 0.3f), drawRect);
+                    Draw.TextCenter(g, text, Fonts.SmallButton, Palette.Mix(p.ButtonA, Color.White, 0.42f + hover * 0.3f), drawRect);
                 }
                 else
                 {
@@ -1918,14 +1984,22 @@ namespace WuWaSwitch
                         g.FillPath(fill, path);
                     using (Pen border = new Pen(Color.FromArgb(43, 55, 81), 1.1f))
                         g.DrawPath(border, path);
-                    Draw.TextCenter(g, "更新", Fonts.SmallButton, Color.FromArgb(104, 119, 146), drawRect);
+                    Draw.TextCenter(g, text, Fonts.SmallButton, Color.FromArgb(104, 119, 146), drawRect);
                 }
             }
+        }
+
+        private void DrawPredownloadButton(Graphics g, Presentation p, double now)
+        {
+            if (!_predownloadVisible) return;
+            bool enabled = p.UpdateEnabled && !_busy;
+            DrawSmallButton(g, p, _predownloadRect, "预下载",
+                enabled ? _predownloadHoverAnim : 0f, _pressPredownload ? _predownloadPressAnim : 0f, enabled);
             if (_updateBadge)
             {
                 float pulse = 0.62f + 0.38f * (float)Math.Sin(now * 3.0);
                 using (SolidBrush dot = new SolidBrush(Palette.Alpha(Palette.Success, (int)(255f * pulse))))
-                    g.FillEllipse(dot, rect.Right - 14f, rect.Y + 10f, 9f, 9f);
+                    g.FillEllipse(dot, _predownloadRect.Right - 13f, _predownloadRect.Y + 10f, 9f, 9f);
             }
         }
 
@@ -1956,13 +2030,13 @@ namespace WuWaSwitch
             if (!_busy && _status != null && HitLaunchTier(p, out hoverTierRegion, out hoverTierName) && _status.For(hoverTierRegion) != null)
                 _hoverTier = IndexOf(hoverTierRegion) * 3 + Array.IndexOf(LaunchTierNames, hoverTierName);
             Presentation presentation = BuildPresentation();
-            bool buttonUnder = _primaryRect.Contains(p) && presentation.Enabled;
-            bool updateUnder = _updateRect.Contains(p) && presentation.UpdateEnabled;
+            bool buttonUnder = PrimaryRect.Contains(p) && presentation.Enabled;
+            bool predownloadUnder = _predownloadRect.Contains(p) && _predownloadVisible && presentation.UpdateEnabled;
             _hoverButton = buttonUnder;
-            _hoverUpdate = updateUnder;
+            _hoverPredownload = predownloadUnder;
             if (!buttonUnder && _pressButton) _pressButton = false;
-            if (!updateUnder && _pressUpdate) _pressUpdate = false;
-            if (buttonUnder || updateUnder || _hoverGacha || _hoverSettings || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
+            if (!predownloadUnder && _pressPredownload) _pressPredownload = false;
+            if (buttonUnder || predownloadUnder || _hoverGacha || _hoverSettings || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
                 Cursor = Cursors.Hand;
             else if (p.Y < 104f)
                 Cursor = Cursors.SizeAll;
@@ -1976,8 +2050,8 @@ namespace WuWaSwitch
             _hoverCard = -1;
             _hoverButton = false;
             _pressButton = false;
-            _hoverUpdate = false;
-            _pressUpdate = false;
+            _hoverPredownload = false;
+            _pressPredownload = false;
             _hoverClose = false;
             _hoverMin = false;
             _hoverGacha = false;
@@ -1995,14 +2069,14 @@ namespace WuWaSwitch
             PointF p = DesignPoint(e.Location);
             if (_closeRect.Contains(p)) { MinimizeToBackground(); return; }
             if (_minRect.Contains(p)) { WindowState = FormWindowState.Minimized; return; }
-            if (_primaryRect.Contains(p))
+            if (PrimaryRect.Contains(p))
             {
                 if (BuildPresentation().Enabled) _pressButton = true;
                 return;
             }
-            if (_updateRect.Contains(p))
+            if (_predownloadRect.Contains(p) && _predownloadVisible)
             {
-                if (BuildPresentation().UpdateEnabled) _pressUpdate = true;
+                if (BuildPresentation().UpdateEnabled) _pressPredownload = true;
                 return;
             }
             if (_gachaRect.Contains(p)) { OpenGacha(); return; }
@@ -2021,17 +2095,17 @@ namespace WuWaSwitch
             if (e.Button != MouseButtons.Left) return;
             PointF p = DesignPoint(e.Location);
             bool launchPressed = _pressButton;
-            bool updatePressed = _pressUpdate;
+            bool predownloadPressed = _pressPredownload;
             _pressButton = false;
-            _pressUpdate = false;
-            if (launchPressed && _primaryRect.Contains(p))
+            _pressPredownload = false;
+            if (launchPressed && PrimaryRect.Contains(p))
             {
                 TriggerPrimary();
                 return;
             }
-            if (updatePressed && _updateRect.Contains(p))
+            if (predownloadPressed && _predownloadRect.Contains(p) && _predownloadVisible)
             {
-                TriggerUpdate();
+                TriggerPredownload();
                 return;
             }
             if (_busy) return;
@@ -2215,7 +2289,7 @@ namespace WuWaSwitch
             _busyText = text;
             _busyDetail = "";
             _pressButton = false;
-            _pressUpdate = false;
+            _pressPredownload = false;
             Cursor = Cursors.WaitCursor;
             Invalidate();
             Application.DoEvents();
@@ -2249,6 +2323,11 @@ namespace WuWaSwitch
             if (p.KillMode)
             {
                 ConfirmAndKillGame();
+                return;
+            }
+            if (p.UpdateMode)
+            {
+                TriggerGameUpdate();
                 return;
             }
             Srv target = _selected;
@@ -2405,20 +2484,39 @@ namespace WuWaSwitch
             return false;
         }
 
-        private void TriggerUpdate()
+        private void TriggerPredownload()
         {
             if (_busy) return;
             try
             {
-                using (UpdateForm form = new UpdateForm(_manager.Options, _selected, GetLaunchTier(_selected)))
+                using (PredownloadForm form = new PredownloadForm(_manager.Options, _selected, GetLaunchTier(_selected)))
                     form.ShowDialog(this);
                 StartIntegrityCheck();
                 StartUpdateCheck();
             }
             catch (Exception ex)
             {
-                _manager.Log("UI UPDATE error: " + ex);
-                ShowInfo("无法打开更新中心", ex.Message, MessageBoxIcon.Warning);
+                _manager.Log("UI PREDOWNLOAD error: " + ex);
+                ShowInfo("无法打开预下载窗口", ex.Message, MessageBoxIcon.Warning);
+            }
+            Invalidate();
+        }
+
+        /// <summary>The primary button performs the update when local and official versions differ.</summary>
+        private void TriggerGameUpdate()
+        {
+            if (_busy) return;
+            try
+            {
+                using (GameUpdateForm form = new GameUpdateForm(_manager.Options, _selected, GetLaunchTier(_selected)))
+                    form.ShowDialog(this);
+                StartIntegrityCheck();
+                StartUpdateCheck();
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI GAME UPDATE error: " + ex);
+                ShowInfo("无法打开更新窗口", ex.Message, MessageBoxIcon.Warning);
             }
             Invalidate();
         }
@@ -2455,7 +2553,7 @@ namespace WuWaSwitch
                 _autoFollowActive = false;
                 ClearBusy();
                 RefreshStatus(true);
-                ShowInfo("目录整理完成", "现在由唯一的当前目录入口指向" + Regions.DisplayName(initial) + "。\n\n点击“启动游戏”即可开始使用，资源下载与版本更新请点右侧「更新」按钮。以后切换版本前，请先退出正在运行的官方启动器；工具会重新指向所选版本，不会覆盖另一服的数据。", MessageBoxIcon.Information);
+                ShowInfo("目录整理完成", "现在由唯一的当前目录入口指向" + Regions.DisplayName(initial) + "。\n\n点击“启动游戏”即可开始使用；本地版本与官方不符时，主按钮会自动变为「更新」，点击即按官方通道升级。以后切换版本前，请先退出正在运行的官方启动器；工具会重新指向所选版本，不会覆盖另一服的数据。", MessageBoxIcon.Information);
             }
             catch (SwitchException ex)
             {
@@ -2477,6 +2575,20 @@ namespace WuWaSwitch
         {
             if (!Visible) return;
             ModernMessageBox.Show(this, message, title, MessageBoxButtons.OK, icon);
+        }
+
+        /// <summary>Renders the version-mismatch layout for preview screenshots.</summary>
+        public void SetPreviewUpdateMode()
+        {
+            _previewForceUpdateMode = true;
+        }
+
+        /// <summary>Renders the post-predownload-window layout for preview screenshots.</summary>
+        public void SetPreviewPredownloadHidden()
+        {
+            _predownloadVisible = false;
+            _updateBadge = true;
+            _updateHint = "4.0.0 已正式开放  ·  点右侧「更新」完成增量应用";
         }
 
         public void SavePreview(string path, string selectedOverride)
@@ -2545,6 +2657,8 @@ namespace WuWaSwitch
                     using (MainForm preview = new MainForm())
                     {
                         string selected = args.Length >= 3 ? args[2] : null;
+                        if (args.Length >= 4 && args[3] == "no-predownload") preview.SetPreviewPredownloadHidden();
+                        if (args.Length >= 4 && args[3] == "update") preview.SetPreviewUpdateMode();
                         preview.SavePreview(args[1], selected);
                     }
                 }

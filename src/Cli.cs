@@ -251,7 +251,7 @@ namespace WuWaSwitch
                     // Default: the official launcher's own <game>/launcherDownload/<pack>/<version>.
                     // --cache-root <dir> switches back to an isolated cache.
                     ResourcePlan plan = ResourcePackPlanner.BuildPredownloadPack(index, region, packName,
-                        clientDir, cacheRoot, fromVersion, null);
+                        clientDir, cacheRoot, fromVersion, null, forceMd5, null);
                     PrintPlan(plan);
                     string planPath = System.IO.Path.Combine(plan.RootDir, "wuwa-switch-plan.json");
                     ResourcePackDownloader.WritePlanFile(plan, planPath);
@@ -392,7 +392,7 @@ namespace WuWaSwitch
             foreach (string pack in packs)
             {
                 ResourcePlan plan;
-                try { plan = ResourcePackPlanner.BuildPredownloadPack(index, region, pack, clientDir, null, fromVersion, null); }
+                try { plan = ResourcePackPlanner.BuildPredownloadPack(index, region, pack, clientDir, null, fromVersion, null, forceMd5, null); }
                 catch (Exception ex) { Console.Error.WriteLine("  " + pack + " 计划失败：" + ex.Message); return 3; }
                 string planPath = System.IO.Path.Combine(plan.RootDir, "wuwa-switch-plan.json");
                 ResourcePackDownloader.WritePlanFile(plan, planPath);

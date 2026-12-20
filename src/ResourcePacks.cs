@@ -395,7 +395,20 @@ namespace WuWaSwitch
             string temp = path + ".temp";
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             long existing = File.Exists(temp) ? new FileInfo(temp).Length : 0;
-            if (expectedSize > 0 && existing > expectedSize) existing = 0;
+            if (expectedSize > 0 && existing >= expectedSize)
+            {
+                // A previous run may have finished this file but stopped before the
+                // atomic rename. Reuse it when its MD5 matches instead of re-requesting.
+                bool complete = String.IsNullOrEmpty(expectedMd5) ||
+                    String.Equals(ResourceHash.Md5File(temp), expectedMd5, StringComparison.OrdinalIgnoreCase);
+                if (complete)
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                    File.Move(temp, path);
+                    return;
+                }
+                existing = 0;
+            }
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 HttpWebRequest request = Create(url);
@@ -444,7 +457,7 @@ namespace WuWaSwitch
             catch { }
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
             request.UserAgent = "WuWaSwitch/1.0 (+local resource manager)";
-            request.Timeout = 60000;
+            request.Timeout = 30000;
             request.ReadWriteTimeout = 120000;
             request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             return request;
@@ -584,7 +597,7 @@ namespace WuWaSwitch
             // 3.7+ optional packs live in a versioned Client/Saved/Resources directory.
             if (!String.IsNullOrEmpty(pack.Version)) prefixes.Add("Client/Saved/Resources/" + pack.Version + "/");
             string baseUrl = index.CdnUrl + (pack.BaseUrl ?? "").TrimStart('/');
-            Fill(plan, manifest, baseUrl, index.CdnUrl, prefixes, forceMd5);
+            Fill(plan, manifest, baseUrl, index.CdnUrl, prefixes, forceMd5, null);
             return plan;
         }
 
@@ -611,7 +624,8 @@ namespace WuWaSwitch
         /// which is part of every bundle but is not a quality tier.
         /// </summary>
         public static ResourcePlan BuildPredownloadPack(OfficialIndex index, Region region, string packName, string clientDir,
-            string cacheRoot, string fromVersionOverride, Func<string, byte[]> fetchBytes)
+            string cacheRoot, string fromVersionOverride, Func<string, byte[]> fetchBytes,
+            bool forceMd5 = false, Action<string> progress = null)
         {
             packName = (packName ?? "").Trim().ToLowerInvariant();
             if (String.IsNullOrEmpty(packName)) throw new SwitchException("分包名为空。");
@@ -649,12 +663,34 @@ namespace WuWaSwitch
                 ? "官方同款预下载目录：<游戏目录>\\launcherDownload\\" + packName + "\\" + pack.Version
                 : "隔离缓存：" + cacheDir;
             plan.PatchIndexMd5 = patch.IndexFileMd5;
-            string manifestUrl = index.CdnUrl + (patch.IndexFile ?? "").TrimStart('/');
-            byte[] bytes = Fetch(fetchBytes, manifestUrl);
-            VerifyManifest(bytes, patch.IndexFileMd5, manifestUrl);
+            if (progress != null) progress("正在读取" + packName.ToUpperInvariant() + "资源清单…");
+            // A predownload that is already complete has the official manifest cached
+            // next to its files. Trust it after checking indexFileMd5, so opening the
+            // window again never stalls on a network round trip.
+            byte[] bytes = null;
+            string localManifest = Path.Combine(cacheDir, "gameResources.json");
+            if (File.Exists(localManifest))
+            {
+                try
+                {
+                    byte[] cached = File.ReadAllBytes(localManifest);
+                    if (String.IsNullOrEmpty(patch.IndexFileMd5) ||
+                        String.Equals(ResourceHash.Md5Hex(cached), patch.IndexFileMd5, StringComparison.OrdinalIgnoreCase))
+                        bytes = cached;
+                }
+                catch { }
+            }
+            if (bytes == null)
+            {
+                string manifestUrl = index.CdnUrl + (patch.IndexFile ?? "").TrimStart('/');
+                bytes = Fetch(fetchBytes, manifestUrl);
+                VerifyManifest(bytes, patch.IndexFileMd5, manifestUrl);
+            }
             ResourceManifest manifest = ResourceManifest.Parse(Encoding.UTF8.GetString(bytes));
             string baseUrl = index.CdnUrl + (patch.BaseUrl ?? "").TrimStart('/');
-            Fill(plan, manifest, baseUrl, index.CdnUrl, new List<string>(), true);
+            // Default is a size-based check: MD5 of every cached file (tens of GiB) is
+            // only requested explicitly with --force-md5. Downloads are always verified.
+            Fill(plan, manifest, baseUrl, index.CdnUrl, new List<string>(), forceMd5, progress);
             return plan;
         }
 
@@ -674,11 +710,15 @@ namespace WuWaSwitch
         }
 
         private static void Fill(ResourcePlan plan, ResourceManifest manifest, string baseUrl, string cdnUrl,
-            List<string> allowedPrefixes, bool forceMd5)
+            List<string> allowedPrefixes, bool forceMd5, Action<string> progress)
         {
             string root = plan.RootDir;
+            int count = 0;
             foreach (ManifestEntry entry in manifest.Entries)
             {
+                count++;
+                if (progress != null && (count % 12 == 0 || count == manifest.Entries.Count))
+                    progress("正在校验本地缓存 " + count + "/" + manifest.Entries.Count + " 项…");
                 string normalized = NormalizeDest(entry.Dest);
                 if (allowedPrefixes != null && allowedPrefixes.Count > 0)
                 {
@@ -777,8 +817,9 @@ namespace WuWaSwitch
                 {
                     try
                     {
-                        if (log != null) log("  [" + (result.Downloaded + result.Failed + 1) + "/" + plan.Items.Count + "] " +
-                            item.Reason + " " + item.Entry.Dest + " " + FormatBytes(item.Entry.Size));
+                        if (log != null) log("  下载 " + (result.Downloaded + result.Failed + 1) + "/" + plan.Items.Count +
+                            (attempt > 0 ? "（第 " + (attempt + 1) + " 次尝试）" : "") +
+                            "：" + item.Entry.Dest + " " + FormatBytes(item.Entry.Size));
                         HttpResource.DownloadFile(item.Url, item.LocalPath, item.Entry.Size, item.Entry.Md5,
                             delegate(long fileDone, long fileTotal)
                             {
