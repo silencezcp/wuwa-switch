@@ -1,0 +1,2611 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Srv = WuWaSwitch.Region;
+
+namespace WuWaSwitch
+{
+    internal static class Palette
+    {
+        public static readonly Color BgTop = Color.FromArgb(11, 15, 29);
+        public static readonly Color BgBottom = Color.FromArgb(6, 9, 19);
+        public static readonly Color Text = Color.FromArgb(242, 246, 253);
+        public static readonly Color TextSoft = Color.FromArgb(184, 195, 216);
+        public static readonly Color Muted = Color.FromArgb(135, 148, 172);
+        public static readonly Color Faint = Color.FromArgb(78, 92, 119);
+        public static readonly Color Amber = Color.FromArgb(255, 188, 112);
+        public static readonly Color Success = Color.FromArgb(102, 230, 174);
+        public static readonly Color Danger = Color.FromArgb(245, 112, 112);
+        public static readonly Color CnA = Color.FromArgb(255, 132, 112);
+        public static readonly Color CnB = Color.FromArgb(255, 190, 118);
+        public static readonly Color GlA = Color.FromArgb(69, 220, 207);
+        public static readonly Color GlB = Color.FromArgb(100, 166, 255);
+
+        public static Color Alpha(Color color, int alpha)
+        {
+            if (alpha < 0) alpha = 0;
+            if (alpha > 255) alpha = 255;
+            return Color.FromArgb(alpha, color.R, color.G, color.B);
+        }
+
+        public static Color Mix(Color a, Color b, float amount)
+        {
+            if (amount < 0f) amount = 0f;
+            if (amount > 1f) amount = 1f;
+            return Color.FromArgb(
+                (int)Math.Round(a.A + (b.A - a.A) * amount),
+                (int)Math.Round(a.R + (b.R - a.R) * amount),
+                (int)Math.Round(a.G + (b.G - a.G) * amount),
+                (int)Math.Round(a.B + (b.B - a.B) * amount));
+        }
+    }
+
+    internal static class Fonts
+    {
+        public static readonly Font Brand = Make("Microsoft YaHei UI", 23f, FontStyle.Bold);
+        public static readonly Font Micro = Make("Bahnschrift", 9f, FontStyle.Regular);
+        public static readonly Font Section = Make("Microsoft YaHei UI", 22f, FontStyle.Bold);
+        public static readonly Font Hint = Make("Microsoft YaHei UI", 13f, FontStyle.Regular);
+        public static readonly Font Locale = Make("Microsoft YaHei UI", 11.5f, FontStyle.Bold);
+        public static readonly Font CardTitle = Make("Microsoft YaHei UI", 46f, FontStyle.Bold);
+        public static readonly Font CardSub = Make("Microsoft YaHei UI", 14f, FontStyle.Regular);
+        public static readonly Font Badge = Make("Microsoft YaHei UI", 11f, FontStyle.Bold);
+        public static readonly Font StatLabel = Make("Microsoft YaHei UI", 12f, FontStyle.Regular);
+        public static readonly Font StatValue = Make("Microsoft YaHei UI", 21f, FontStyle.Bold);
+        public static readonly Font Indicator = Make("Microsoft YaHei UI", 12f, FontStyle.Regular);
+        public static readonly Font StatusTitle = Make("Microsoft YaHei UI", 15f, FontStyle.Bold);
+        public static readonly Font StatusDetail = Make("Microsoft YaHei UI", 12.2f, FontStyle.Regular);
+        public static readonly Font Button = Make("Microsoft YaHei UI", 17f, FontStyle.Bold);
+        public static readonly Font SmallButton = Make("Microsoft YaHei UI", 13.5f, FontStyle.Bold);
+        public static readonly Font Footer = Make("Microsoft YaHei UI", 11f, FontStyle.Regular);
+        public static readonly Font FooterBold = Make("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+
+        private static Font Make(string family, float pixels, FontStyle style)
+        {
+            try { return new Font(family, pixels, style, GraphicsUnit.Pixel); }
+            catch { return new Font(FontFamily.GenericSansSerif, pixels, style, GraphicsUnit.Pixel); }
+        }
+    }
+
+    internal static class Draw
+    {
+        public static GraphicsPath RoundRect(float x, float y, float w, float h, float radius)
+        {
+            float r = Math.Min(radius, Math.Min(w, h) / 2f);
+            float d = r * 2f;
+            GraphicsPath path = new GraphicsPath();
+            if (r <= 0.01f)
+            {
+                path.AddRectangle(new RectangleF(x, y, w, h));
+                return path;
+            }
+            path.AddArc(x, y, d, d, 180f, 90f);
+            path.AddArc(x + w - d, y, d, d, 270f, 90f);
+            path.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
+            path.AddArc(x, y + h - d, d, d, 90f, 90f);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static GraphicsPath RoundRect(RectangleF rect, float radius)
+        {
+            return RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius);
+        }
+
+        public static void FillRounded(Graphics g, RectangleF rect, float radius, Color color)
+        {
+            using (GraphicsPath path = RoundRect(rect, radius))
+            using (SolidBrush brush = new SolidBrush(color))
+                g.FillPath(brush, path);
+        }
+
+        public static void StrokeRounded(Graphics g, RectangleF rect, float radius, Color color, float width)
+        {
+            using (GraphicsPath path = RoundRect(rect, radius))
+            using (Pen pen = new Pen(color, width))
+                g.DrawPath(pen, path);
+        }
+
+        public static void FillGlow(Graphics g, float cx, float cy, float radius, Color color, int centerAlpha)
+        {
+            if (centerAlpha <= 0) return;
+            using (GraphicsPath path = new GraphicsPath())
+            {
+                path.AddEllipse(cx - radius, cy - radius, radius * 2f, radius * 2f);
+                using (PathGradientBrush brush = new PathGradientBrush(path))
+                {
+                    brush.CenterPoint = new PointF(cx, cy);
+                    brush.CenterColor = Palette.Alpha(color, centerAlpha);
+                    brush.SurroundColors = new Color[] { Palette.Alpha(color, 0) };
+                    g.FillPath(brush, path);
+                }
+            }
+        }
+
+        public static void Text(Graphics g, string text, Font font, Color color, float x, float y)
+        {
+            using (SolidBrush brush = new SolidBrush(color))
+                g.DrawString(text, font, brush, new PointF(x, y), StringFormat.GenericTypographic);
+        }
+
+        public static void TextRight(Graphics g, string text, Font font, Color color, float right, float y)
+        {
+            float width = g.MeasureString(text, font, 2000, StringFormat.GenericTypographic).Width;
+            Text(g, text, font, color, right - width, y);
+        }
+
+        public static void TextCenter(Graphics g, string text, Font font, Color color, RectangleF rect)
+        {
+            using (SolidBrush brush = new SolidBrush(color))
+            using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
+            {
+                format.Alignment = StringAlignment.Center;
+                format.LineAlignment = StringAlignment.Center;
+                format.FormatFlags |= StringFormatFlags.NoWrap;
+                g.DrawString(text, font, brush, rect, format);
+            }
+        }
+
+        public static void Spaced(Graphics g, string text, Font font, Color color, float x, float y, float spacing)
+        {
+            using (SolidBrush brush = new SolidBrush(color))
+            {
+                foreach (char ch in text)
+                {
+                    string part = ch.ToString();
+                    g.DrawString(part, font, brush, new PointF(x, y), StringFormat.GenericTypographic);
+                    x += g.MeasureString(part, font, 100, StringFormat.GenericTypographic).Width + spacing;
+                }
+            }
+        }
+    }
+
+    internal sealed class Presentation
+    {
+        public bool Enabled;
+        public bool LauncherEnabled;
+        public string ButtonText;
+        public string StatusTitle;
+        public string StatusDetail;
+        public Color Accent;
+        public Color ButtonA;
+        public Color ButtonB;
+        public bool Pulse;
+        public bool KillMode;
+    }
+
+    internal sealed class MainForm : Form
+    {
+        private const float BaseW = 1160f;
+        private const float BaseH = 840f;
+        private Manager _manager;
+        private BackgroundDock _backgroundDock;
+        private readonly float _scale;
+        private ManagerStatus _status;
+        private Srv _selected = Srv.Global;
+        private bool _selectionInitialized;
+        private bool _autoFollowActive = true;
+        private readonly System.Windows.Forms.Timer _timer;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private double _lastFrame;
+        private double _lastPoll = -10;
+        private double _lastDeep = -10;
+        private double _lastPaint = -10;
+        private readonly float[] _hoverAnim = new float[2];
+        private readonly float[] _selectAnim = new float[2];
+        private float _buttonHoverAnim;
+        private float _buttonPressAnim;
+        private float _launcherHoverAnim;
+        private float _launcherPressAnim;
+        private float _gachaHoverAnim;
+        private float _accountHoverAnim;
+        private float _closeHoverAnim;
+        private float _minHoverAnim;
+        private int _hoverCard = -1;
+        private bool _hoverButton;
+        private bool _pressButton;
+        private bool _hoverLauncher;
+        private bool _pressLauncher;
+        private bool _hoverGacha;
+        private bool _hoverAccount;
+        private bool _hoverClose;
+        private bool _hoverMin;
+        private bool _busy;
+        private string _busyText = "";
+        private string _busyDetail = "";
+        private readonly Bitmap _appIcon;
+        private readonly Icon _windowIcon;
+        private readonly Bitmap _iconEnergy;
+        private readonly Bitmap _iconLiveness;
+        private readonly Bitmap _iconStore;
+        private readonly Bitmap _iconPass;
+        private List<LauncherAccountSession> _accountSessions = new List<LauncherAccountSession>();
+        private readonly Dictionary<string, LiveAccountSnapshot> _accountSnapshots = new Dictionary<string, LiveAccountSnapshot>();
+        private readonly Dictionary<string, string> _accountErrors = new Dictionary<string, string>();
+        private bool _accountBusy;
+        private DateTime _accountLastAttemptUtc = DateTime.MinValue;
+        private DateTime _accountLastSuccessUtc = DateTime.MinValue;
+        private float _accountRefreshHoverAnim;
+        private bool _hoverAccountRefresh;
+        private float _settingsHoverAnim;
+        private bool _hoverSettings;
+        private readonly Dictionary<Srv, string> _launchTierPreferences = new Dictionary<Srv, string>();
+        private readonly Dictionary<string, TierIntegrity> _integrity = new Dictionary<string, TierIntegrity>();
+        private bool _integrityBusy;
+        private DateTime _lastIntegrityUtc = DateTime.MinValue;
+        private const double IntegrityRefreshSeconds = 300.0;
+        private readonly float[] _tierHoverAnim = new float[6];
+        private int _hoverTier = -1;
+        private const double AccountAutoRefreshSeconds = 300.0;
+        private readonly List<Star> _stars = new List<Star>();
+        private readonly RectangleF _cnRect = new RectangleF(44f, 294f, 524f, 386f);
+        private readonly RectangleF _glRect = new RectangleF(592f, 294f, 524f, 386f);
+        private readonly RectangleF _primaryRect = new RectangleF(760f, 702f, 252f, 74f);
+        private readonly RectangleF _launcherRect = new RectangleF(1024f, 702f, 92f, 74f);
+        private readonly RectangleF _gachaRect = new RectangleF(760f, 30f, 124f, 36f);
+        private readonly RectangleF _accountRect = new RectangleF(624f, 30f, 124f, 36f);
+        private readonly RectangleF _settingsRect = new RectangleF(656f, 30f, 92f, 36f);
+        private readonly RectangleF _predownloadRect = new RectangleF(524f, 30f, 92f, 36f);
+        private float _predownloadHoverAnim;
+        private bool _hoverPredownload;
+        private readonly RectangleF _closeRect = new RectangleF(1104f, 25f, 40f, 40f);
+        private readonly RectangleF _minRect = new RectangleF(1060f, 25f, 40f, 40f);
+        private readonly RectangleF _statusRect = new RectangleF(44f, 702f, 692f, 74f);
+        private readonly RectangleF _homeAccountRect = new RectangleF(44f, 100f, 1072f, 124f);
+        private readonly RectangleF _homeAccountRefreshRect = new RectangleF(1048f, 138f, 46f, 46f);
+
+        private sealed class Star
+        {
+            public float X, Y, Radius, Alpha, Phase, Speed;
+            public int Tint;
+        }
+
+        public MainForm()
+        {
+            _manager = new Manager(ManagerOptions.Defaults());
+            using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero))
+                _scale = Math.Max(1f, screen.DpiX / 96f);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size((int)Math.Round(BaseW * _scale), (int)Math.Round(BaseH * _scale));
+            AutoScaleMode = AutoScaleMode.None;
+            Text = "鸣潮 · 双服切换台";
+            BackColor = Palette.BgBottom;
+            KeyPreview = true;
+            DoubleBuffered = true;
+            _timer = new System.Windows.Forms.Timer();
+            _timer.Interval = 40;
+            _timer.Tick += OnTimerTick;
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream iconStream = asm.GetManifestResourceStream("WuWaSwitch.app.ico"))
+                {
+                    if (iconStream != null) _windowIcon = new Icon(iconStream);
+                }
+                using (Stream imageStream = asm.GetManifestResourceStream("WuWaSwitch.app-icon.png"))
+                {
+                    if (imageStream != null)
+                    {
+                        using (Image temp = Image.FromStream(imageStream))
+                            _appIcon = new Bitmap(temp);
+                    }
+                }
+                _iconEnergy = LoadAccountIcon(asm, "WuWaSwitch.account.energy.png");
+                _iconLiveness = LoadAccountIcon(asm, "WuWaSwitch.account.liveness.png");
+                _iconStore = LoadAccountIcon(asm, "WuWaSwitch.account.stored.png");
+                _iconPass = LoadAccountIcon(asm, "WuWaSwitch.account.battlepass.png");
+            }
+            catch { }
+            if (_windowIcon != null) Icon = _windowIcon;
+            Random random = new Random(20261220);
+            for (int i = 0; i < 74; i++)
+            {
+                Star star = new Star();
+                star.X = (float)random.NextDouble() * BaseW;
+                star.Y = (float)random.NextDouble() * 666f;
+                star.Radius = 0.55f + (float)random.NextDouble() * 1.25f;
+                star.Alpha = 0.12f + (float)random.NextDouble() * 0.38f;
+                star.Phase = (float)random.NextDouble() * 6.28318f;
+                star.Speed = 0.35f + (float)random.NextDouble() * 1.1f;
+                star.Tint = random.Next(0, 4);
+                _stars.Add(star);
+            }
+            LoadLaunchTierPreferences();
+            RefreshStatus(true);
+            SeedHomeAccountCache();
+            _timer.Start();
+        }
+
+        private static Bitmap LoadAccountIcon(Assembly assembly, string resourceName)
+        {
+            using (Stream stream = assembly.GetManifestResourceStream(resourceName))
+            {
+                if (stream == null) return null;
+                using (Image image = Image.FromStream(stream))
+                    return new Bitmap(image);
+            }
+        }
+
+        private void LoadLaunchTierPreferences()
+        {
+            _launchTierPreferences.Clear();
+            try
+            {
+                AppSettings saved = AppSettingsStore.TryLoad(ManagerOptions.CreateUnconfiguredDefaults());
+                if (saved == null) return;
+                string cn = ResourceTierScanner.NormalizeTier(saved.ChinaLaunchTier);
+                string gl = ResourceTierScanner.NormalizeTier(saved.GlobalLaunchTier);
+                if (cn != null) _launchTierPreferences[Srv.China] = cn;
+                if (gl != null) _launchTierPreferences[Srv.Global] = gl;
+            }
+            catch { }
+        }
+
+        private static string[] LaunchTierNames { get { return new string[] { "uhd", "hd", "sd" }; } }
+
+        private bool TierAvailable(Srv region, string tier)
+        {
+            RegionSnapshotInfo info = _status != null ? _status.For(region) : null;
+            if (info == null) return false;
+            string normalized = ResourceTierScanner.NormalizeTier(tier);
+            if (normalized == null) return false;
+            TierIntegrity report = IntegrityFor(region, normalized);
+            if (report != null && report.Checked && !report.Complete) return false;
+            if (info.InstalledTiers != null && info.InstalledTiers.Count > 0)
+                return info.InstalledTiers.Any(t => String.Equals(t, normalized, StringComparison.OrdinalIgnoreCase));
+            return String.Equals(ResourceTierScanner.NormalizeTier(info.ResourceTier), normalized, StringComparison.Ordinal);
+        }
+
+        private string GetLaunchTier(Srv region)
+        {
+            RegionSnapshotInfo info = _status != null ? _status.For(region) : null;
+            string preferred = info == null ? null : ResourceTierScanner.NormalizeTier(info.ResourceTier);
+            string chosen;
+            if (_launchTierPreferences.TryGetValue(region, out chosen) && TierAvailable(region, chosen)) return chosen;
+            if (preferred != null && TierAvailable(region, preferred)) return preferred;
+            if (info != null && info.InstalledTiers != null)
+                foreach (string value in info.InstalledTiers)
+                {
+                    string tier = ResourceTierScanner.NormalizeTier(value);
+                    if (tier != null && TierAvailable(region, tier)) return tier;
+                }
+            return "uhd";
+        }
+
+        private void SaveLaunchTierPreferences()
+        {
+            try
+            {
+                ManagerOptions options = ManagerOptions.CreateUnconfiguredDefaults();
+                AppSettings settings = AppSettings.FromOptions(ManagerOptions.Defaults());
+                string tier;
+                settings.ChinaLaunchTier = _launchTierPreferences.TryGetValue(Srv.China, out tier) ? (tier ?? "") : "";
+                settings.GlobalLaunchTier = _launchTierPreferences.TryGetValue(Srv.Global, out tier) ? (tier ?? "") : "";
+                AppSettingsStore.WriteFile(options, settings);
+            }
+            catch (Exception ex) { _manager.Log("UI TIER preference save failed: " + ex.Message); }
+        }
+
+        private RectangleF[] LaunchTierRects(Srv region)
+        {
+            RectangleF card = region == Srv.China ? _cnRect : _glRect;
+            float x = card.Right - 24f - 156f;
+            float y = card.Top + 317f;
+            RectangleF[] rects = new RectangleF[3];
+            for (int i = 0; i < 3; i++) rects[i] = new RectangleF(x + i * 54f, y, 48f, 24f);
+            return rects;
+        }
+
+        private bool HitLaunchTier(PointF p, out Srv region, out string tier)
+        {
+            foreach (Srv candidate in new Srv[] { Srv.China, Srv.Global })
+            {
+                RectangleF[] rects = LaunchTierRects(candidate);
+                for (int i = 0; i < 3; i++)
+                    if (rects[i].Contains(p)) { region = candidate; tier = LaunchTierNames[i]; return true; }
+            }
+            region = Srv.China; tier = "";
+            return false;
+        }
+
+        private void SelectLaunchTier(Srv region, string tier)
+        {
+            RegionSnapshotInfo info = _status != null ? _status.For(region) : null;
+            string normalized = ResourceTierScanner.NormalizeTier(tier);
+            if (normalized == null) return;
+            if (!TierAvailable(region, normalized))
+            {
+                OfferTierDownload(region, normalized, info);
+                return;
+            }
+            string old;
+            if (_launchTierPreferences.TryGetValue(region, out old) && old == normalized) return;
+            _launchTierPreferences[region] = normalized;
+            SaveLaunchTierPreferences();
+            _manager.Log("UI TIER launch " + Regions.Key(region) + " selected=" + normalized + " argument=-krqlv=" + normalized);
+            Invalidate();
+        }
+
+        // A tier button doubles as a download entry: when the official resource pack is
+        // missing, offer to fetch it through the same channel the official launcher uses.
+        private void OfferTierDownload(Srv region, string tier, RegionSnapshotInfo info)
+        {
+            if (_busy) return;
+            string upper = tier.ToUpperInvariant();
+            string installed = (info != null && info.InstalledTiers != null)
+                ? String.Join(" / ", info.InstalledTiers.Select(t => t.ToUpperInvariant()).ToArray()) : "无";
+            string experimental = region == Srv.Global && tier != "hd"
+                ? "\n\n注意：国际服官方仅验证 HD，" + upper + " 属于实验性档位（复用官方清单，不保证兼容）。"
+                : "";
+            TierIntegrity report = IntegrityFor(region, tier);
+            bool partial = report != null && report.Checked && !report.Complete;
+            string state = partial
+                ? Regions.DisplayName(region) + "的 " + upper + " 资源已下载一部分，但未通过官方清单完整性校验：" + report.Summary +
+                    "，待补 " + ResourcePackDownloader.FormatBytes(report.MissingBytes) + "。"
+                : Regions.DisplayName(region) + "客户端当前只扫描到 " + installed + " 资源";
+            string action = partial ? "补全" : "下载";
+            DialogResult answer = MessageBox.Show(this,
+                state + "，不能以 -krqlv=" + tier + " 启动。\n\n" +
+                "是否现在用本工具内置的官方资源通道" + action + " " + upper + " 资源包？\n" +
+                "· 按官方 index.json 清单逐项校验，只补缺失/大小不符的文件\n" +
+                "· 数据来源：官方启动器 KRApp.conf → index.json → 官方清单，逐文件校验 MD5\n" +
+                "· 只写入 " + upper + " 自己的资源目录，不改动已安装的其它档位与游戏文件\n" +
+                "· 可能需要数十 GB 磁盘空间和较长时间，期间请勿关闭工具或启动游戏\n" +
+                "· 请完全退出游戏与官方启动器后再开始" + experimental,
+                action + " " + upper + " 画质资源", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes) return;
+            SetBusy("正在准备 " + upper + " 资源下载…");
+            _busyDetail = "正在读取官方 index.json 与 " + upper + " 分包清单…";
+            Thread worker = new Thread(delegate() { DownloadTierWorker(region, tier); });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private OfficialIndex LoadOfficialIndex(Srv region, ManagerOptions options)
+        {
+            string clientDir = ResourcePackPlanner.ResolveClientDir(options, region);
+            string appId = ResourcePackPlanner.LocalAppId(clientDir);
+            if (String.IsNullOrEmpty(appId)) appId = region == Srv.China ? "10003" : "50004";
+            OfficialChannel channel = OfficialChannelReader.Read(options.LauncherDir(region), appId);
+            return ResourcePackPlanner.FetchIndex(channel);
+        }
+
+        private void StartIntegrityCheck()
+        {
+            if (_integrityBusy || IsDisposed || !IsHandleCreated) return;
+            _integrityBusy = true;
+            _lastIntegrityUtc = DateTime.UtcNow;
+            Thread worker = new Thread(delegate()
+            {
+                Dictionary<string, TierIntegrity> fresh = new Dictionary<string, TierIntegrity>();
+                string error = null;
+                try
+                {
+                    ManagerOptions options = _manager.Options;
+                    foreach (Srv region in new Srv[] { Srv.China, Srv.Global })
+                    {
+                        OfficialIndex index = LoadOfficialIndex(region, options);
+                        string clientDir = ResourcePackPlanner.ResolveClientDir(options, region);
+                        foreach (TierIntegrity report in ResourceIntegrityChecker.Check(index, region, clientDir, false, null))
+                            fresh[ResourceIntegrityChecker.Key(region, report.Tier)] = report;
+                    }
+                }
+                catch (Exception ex) { error = ex.Message; }
+                try { BeginInvoke(new Action(delegate { OnIntegrityChecked(fresh, error); })); }
+                catch { }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private void OnIntegrityChecked(Dictionary<string, TierIntegrity> fresh, string error)
+        {
+            _integrityBusy = false;
+            // Keep previous results when the official channel is unreachable: a previously
+            // confirmed-incomplete tier must not silently become launchable offline.
+            foreach (KeyValuePair<string, TierIntegrity> pair in fresh) _integrity[pair.Key] = pair.Value;
+            if (!String.IsNullOrEmpty(error)) _manager.Log("UI integrity check incomplete: " + error);
+            Invalidate();
+        }
+
+        private TierIntegrity IntegrityFor(Srv region, string tier)
+        {
+            TierIntegrity report;
+            return _integrity.TryGetValue(ResourceIntegrityChecker.Key(region, tier), out report) ? report : null;
+        }
+
+        private TierIntegrity VerifyTierForLaunch(Srv region, string tier)
+        {
+            try
+            {
+                ManagerOptions options = _manager.Options;
+                OfficialIndex index = LoadOfficialIndex(region, options);
+                string clientDir = ResourcePackPlanner.ResolveClientDir(options, region);
+                TierIntegrity report = ResourceIntegrityChecker.CheckTier(index, region, tier, clientDir, false, null);
+                if (report.Checked) _integrity[ResourceIntegrityChecker.Key(region, tier)] = report;
+                return report;
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI launch integrity check unavailable: " + ex.Message);
+                return null;
+            }
+        }
+
+        private bool ConfirmTierIntegrity(Srv region, string tier)
+        {
+            TierIntegrity report = VerifyTierForLaunch(region, tier) ?? IntegrityFor(region, tier);
+            if (report != null && report.Checked && !report.Complete)
+            {
+                ShowInfo("资源不完整，已拒绝启动游戏",
+                    Regions.DisplayName(region) + " 的 " + tier.ToUpperInvariant() + " 资源未通过官方清单校验：" + report.Summary +
+                    "，待补 " + ResourcePackDownloader.FormatBytes(report.MissingBytes) + "。\n\n" +
+                    "已阻止以 -krqlv=" + tier + " 启动。请点击卡片上该档位按钮补全下载，或改选校验完整的档位。",
+                    MessageBoxIcon.Warning);
+                return false;
+            }
+            return true;
+        }
+
+        private void UpdateBusy(string text, string detail)
+        {
+            try
+            {
+                BeginInvoke(new Action(delegate()
+                {
+                    if (!_busy) return;
+                    _busyText = text;
+                    _busyDetail = detail;
+                    Invalidate();
+                }));
+            }
+            catch { }
+        }
+
+        private static string FormatSpeed(double bytesPerSecond)
+        {
+            if (bytesPerSecond < 1) return "测速中";
+            if (bytesPerSecond < 1024) return bytesPerSecond.ToString("0", CultureInfo.InvariantCulture) + " B/s";
+            if (bytesPerSecond < 1048576) return (bytesPerSecond / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KiB/s";
+            return (bytesPerSecond / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB/s";
+        }
+
+        private void DownloadTierWorker(Srv region, string tier)
+        {
+            string upper = tier.ToUpperInvariant();
+            try
+            {
+                ManagerOptions options = _manager.Options;
+                string clientDir = ResourcePackPlanner.ResolveClientDir(options, region);
+                string appId = ResourcePackPlanner.LocalAppId(clientDir);
+                if (String.IsNullOrEmpty(appId)) appId = region == Srv.China ? "10003" : "50004";
+                OfficialChannel channel = OfficialChannelReader.Read(options.LauncherDir(region), appId);
+                OfficialIndex index = ResourcePackPlanner.FetchIndex(channel);
+                bool allowUntested = region == Srv.Global && tier != "hd";
+                ResourcePlan plan = ResourcePackPlanner.BuildInstallPlan(index, region, tier, clientDir, false, allowUntested, null);
+                if (plan.Items.Count == 0)
+                {
+                    BeginInvoke(new Action(delegate()
+                    {
+                        ClearBusy();
+                        RefreshStatus(false);
+                        ShowInfo(upper + " 资源已完整", "官方清单中的 " + upper + " 文件已全部存在，无需下载。", MessageBoxIcon.Information);
+                    }));
+                    return;
+                }
+                string summary = "共 " + plan.Items.Count + " 项 / " + ResourcePackDownloader.FormatBytes(plan.TotalBytes) +
+                    "，目标 " + plan.RootDir;
+                UpdateBusy("正在下载 " + upper + " 资源…", "准备下载 · " + summary);
+                Stopwatch clock = Stopwatch.StartNew();
+                string title = "正在下载 " + upper + " 资源…";
+                long displayBytes = 0;
+                double speed = 0;              // bytes per second, exponentially smoothed
+                long sampleBytes = 0;
+                double sampleSeconds = 0;
+                double lastPaint = -1;
+                Action refresh = delegate()
+                {
+                    UpdateBusy(title, "已下载 " + ResourcePackDownloader.FormatBytes(displayBytes) +
+                        " / " + ResourcePackDownloader.FormatBytes(plan.TotalBytes) +
+                        " · " + FormatSpeed(speed) +
+                        " · 共 " + plan.Items.Count + " 项 · 目标 " + plan.RootDir);
+                };
+                ResourceDownloadResult result = ResourcePackDownloader.Execute(plan, false,
+                    delegate(string line)
+                    {
+                        int open = line.IndexOf('[');
+                        int slash = open < 0 ? -1 : line.IndexOf('/', open + 1);
+                        int close = slash < 0 ? -1 : line.IndexOf(']', slash + 1);
+                        int current, total;
+                        if (open >= 0 && slash > open && close > slash &&
+                            Int32.TryParse(line.Substring(open + 1, slash - open - 1), out current) &&
+                            Int32.TryParse(line.Substring(slash + 1, close - slash - 1), out total))
+                        {
+                            title = "正在下载 " + upper + " 资源 " + current + "/" + total + "…";
+                            refresh();
+                        }
+                    },
+                    delegate(long doneBytes, long planBytes, int doneItems, int totalItems)
+                    {
+                        displayBytes = doneBytes;
+                        double now = clock.Elapsed.TotalSeconds;
+                        double dt = now - sampleSeconds;
+                        if (sampleSeconds == 0)
+                        {
+                            // First sample may already include a resumed .temp file; only
+                            // set the baseline so throughput is not inflated by old bytes.
+                            sampleBytes = doneBytes;
+                            sampleSeconds = now;
+                        }
+                        else if (dt >= 0.12)
+                        {
+                            double instant = (doneBytes - sampleBytes) / dt;
+                            if (instant < 0) instant = 0;
+                            speed = speed <= 0 ? instant : speed * 0.55 + instant * 0.45;
+                            sampleBytes = doneBytes;
+                            sampleSeconds = now;
+                        }
+                        if (now - lastPaint >= 0.25 || doneBytes >= planBytes)
+                        {
+                            lastPaint = now;
+                            refresh();
+                        }
+                    });
+                BeginInvoke(new Action(delegate()
+                {
+                    ClearBusy();
+                    RefreshStatus(false);
+                    StartIntegrityCheck();
+                    if (result.Failed == 0)
+                    {
+                        _launchTierPreferences[region] = tier;
+                        SaveLaunchTierPreferences();
+                        _manager.Log("UI TIER download " + Regions.Key(region) + " tier=" + tier +
+                            " downloaded=" + result.Downloaded + " bytes=" + result.Bytes);
+                        ShowInfo(upper + " 资源下载完成",
+                            "成功 " + result.Downloaded + " 项，共 " + ResourcePackDownloader.FormatBytes(result.Bytes) +
+                            "。\n\n已自动把" + Regions.DisplayName(region) + "启动档位切换为 " + upper + "，现在可以直接启动游戏。",
+                            MessageBoxIcon.Information);
+                    }
+                    else
+                    {
+                        ShowInfo(upper + " 资源部分下载失败",
+                            "成功 " + result.Downloaded + " 项，失败 " + result.Failed + " 项。\n" +
+                            String.Join("\n", result.Errors.Take(6).ToArray()) +
+                            "\n\n可再次点击 " + upper + " 按钮续传（已下载的文件会自动跳过）。", MessageBoxIcon.Warning);
+                    }
+                    Invalidate();
+                }));
+            }
+            catch (Exception ex)
+            {
+                BeginInvoke(new Action(delegate()
+                {
+                    ClearBusy();
+                    _manager.Log("UI TIER download error " + Regions.Key(region) + " " + tier + ": " + ex);
+                    RefreshStatus(false);
+                    ShowInfo(upper + " 资源下载未完成", ex.Message + "\n\n详细信息已写入管理日志。", MessageBoxIcon.Warning);
+                }));
+            }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            using (GraphicsPath path = Draw.RoundRect(0f, 0f, ClientSize.Width, ClientSize.Height, 26f * _scale))
+                this.Region = new System.Drawing.Region(path);
+            _lastFrame = _clock.Elapsed.TotalSeconds;
+            StartHomeAccountRefresh();
+            StartIntegrityCheck();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _timer.Stop();
+            _timer.Dispose();
+            if (_backgroundDock != null)
+            {
+                BackgroundDock dock = _backgroundDock;
+                _backgroundDock = null;
+                dock.Dispose();
+            }
+            if (_windowIcon != null) _windowIcon.Dispose();
+            if (_appIcon != null) _appIcon.Dispose();
+            if (_iconEnergy != null) _iconEnergy.Dispose();
+            if (_iconLiveness != null) _iconLiveness.Dispose();
+            if (_iconStore != null) _iconStore.Dispose();
+            if (_iconPass != null) _iconPass.Dispose();
+            base.OnFormClosed(e);
+        }
+
+        private PointF DesignPoint(Point p)
+        {
+            return new PointF(p.X / _scale, p.Y / _scale);
+        }
+
+        private static Color AccentA(Srv region)
+        {
+            return region == Srv.China ? Palette.CnA : Palette.GlA;
+        }
+
+        private static Color AccentB(Srv region)
+        {
+            return region == Srv.China ? Palette.CnB : Palette.GlB;
+        }
+
+        private static int IndexOf(Srv region)
+        {
+            return region == Srv.China ? 0 : 1;
+        }
+
+        private static Srv RegionAt(int index)
+        {
+            return index == 0 ? Srv.China : Srv.Global;
+        }
+
+        private void RefreshStatus(bool deep)
+        {
+            try
+            {
+                ManagerStatus old = _status;
+                ManagerStatus fresh = _manager.Inspect(deep);
+                if (!deep && old != null)
+                {
+                    foreach (RegionSnapshotInfo info in fresh.Regions)
+                    {
+                        RegionSnapshotInfo previous = old.Regions.FirstOrDefault(x => x.Region == info.Region);
+                        if (previous != null)
+                        {
+                            info.GameBytes = previous.GameBytes;
+                            info.GameFiles = previous.GameFiles;
+                        }
+                    }
+                }
+                _status = fresh;
+                if (deep) _lastDeep = _clock.Elapsed.TotalSeconds;
+                if (!_selectionInitialized)
+                {
+                    _selectionInitialized = true;
+                    if (!String.IsNullOrEmpty(_status.ActiveKey))
+                    {
+                        _selected = Regions.Parse(_status.ActiveKey);
+                        _autoFollowActive = true;
+                    }
+                    else
+                    {
+                        _selected = GuessInitialRegion();
+                        _autoFollowActive = true;
+                    }
+                }
+                else if (_autoFollowActive && !String.IsNullOrEmpty(_status.ActiveKey))
+                {
+                    _selected = Regions.Parse(_status.ActiveKey);
+                }
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI inspect error: " + ex);
+            }
+        }
+
+        private Srv GuessInitialRegion()
+        {
+            if (_status == null) return Srv.Global;
+            Srv best = Srv.Global;
+            DateTime newest = DateTime.MinValue;
+            foreach (RegionSnapshotInfo info in _status.Regions)
+            {
+                string root = info.MetadataPath;
+                if (String.IsNullOrEmpty(root)) continue;
+                string log = Path.Combine(root, "Client", "Saved", "Logs", "Client.log");
+                try
+                {
+                    if (File.Exists(log))
+                    {
+                        DateTime stamp = File.GetLastWriteTimeUtc(log);
+                        if (stamp > newest)
+                        {
+                            newest = stamp;
+                            best = info.Region;
+                        }
+                    }
+                }
+                catch { }
+            }
+            return best;
+        }
+
+        private static string HomeAccountKey(LauncherAccountSession session) { return session.AppId + "|" + session.PlayerId; }
+        private static string HomeAccountKey(LiveAccountSnapshot snapshot) { return snapshot.AppId + "|" + snapshot.PlayerId; }
+
+        private void SeedHomeAccountCache()
+        {
+            try
+            {
+                _accountSessions = AccountSessionReader.ReadCandidates();
+                foreach (LauncherAccountSession session in _accountSessions)
+                {
+                    if (session.CachedSnapshot == null) continue;
+                    string key = HomeAccountKey(session);
+                    if (_accountSnapshots.ContainsKey(key)) continue;
+                    LiveAccountSnapshot cached = new LiveAccountSnapshot();
+                    cached.Data = session.CachedSnapshot;
+                    cached.AppId = session.AppId;
+                    cached.PlayerId = session.PlayerId;
+                    cached.Region = session.Region;
+                    cached.IsLive = false;
+                    cached.SnapshotAt = DateTimeOffset.FromUnixTimeMilliseconds(session.CachedSnapshot.AsOfUnixMs).ToLocalTime();
+                    cached.RefreshedAt = cached.SnapshotAt.Value;
+                    cached.Note = "官方启动器缓存快照";
+                    _accountSnapshots[key] = cached;
+                }
+            }
+            catch { }
+        }
+
+        private LauncherAccountSession HomeSessionForSelected()
+        {
+            string appId = _selected == Srv.China ? "10003" : "50004";
+            return _accountSessions.FirstOrDefault(s => s.AppId == appId);
+        }
+
+        private LiveAccountSnapshot HomeSnapshotForSelected()
+        {
+            LauncherAccountSession session = HomeSessionForSelected();
+            if (session == null) return null;
+            LiveAccountSnapshot snapshot;
+            return _accountSnapshots.TryGetValue(HomeAccountKey(session), out snapshot) ? snapshot : null;
+        }
+
+        private void StartHomeAccountRefresh()
+        {
+            if (_accountBusy || IsDisposed) return;
+            _accountBusy = true;
+            _accountLastAttemptUtc = DateTime.UtcNow;
+            Thread worker = new Thread(delegate()
+            {
+                List<LauncherAccountSession> fresh = new List<LauncherAccountSession>();
+                List<LiveAccountSnapshot> lives = new List<LiveAccountSnapshot>();
+                Dictionary<string, string> errors = new Dictionary<string, string>();
+                string generalError = null;
+                try
+                {
+                    fresh = AccountSessionReader.ReadCandidates();
+                    foreach (LauncherAccountSession session in fresh)
+                    {
+                        try { lives.Add(AccountLiveClient.Refresh(session)); }
+                        catch (Exception ex) { errors[HomeAccountKey(session)] = ex.Message; }
+                    }
+                }
+                catch (Exception ex) { generalError = ex.Message; }
+                if (IsDisposed || !IsHandleCreated) return;
+                try { BeginInvoke(new Action(delegate { OnHomeAccountRefresh(fresh, lives, errors, generalError); })); }
+                catch { }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private void OnHomeAccountRefresh(List<LauncherAccountSession> fresh, List<LiveAccountSnapshot> lives, Dictionary<string, string> errors, string generalError)
+        {
+            _accountBusy = false;
+            _accountLastSuccessUtc = DateTime.UtcNow;
+            if (fresh.Count > 0)
+            {
+                _accountSessions = fresh;
+                SeedHomeAccountCache();
+            }
+            foreach (LiveAccountSnapshot live in lives)
+            {
+                string key = HomeAccountKey(live);
+                _accountSnapshots[key] = live;
+                _accountErrors.Remove(key);
+                AccountGameData d = live.Data;
+                _manager.Log("ACCOUNT live refresh app=" + live.AppId + " uid=" + GachaRules.MaskUid(live.PlayerId) + " energy=" + d.Energy + "/" + d.MaxEnergy + " level=" + d.Level);
+            }
+            foreach (KeyValuePair<string, string> pair in errors) _accountErrors[pair.Key] = pair.Value;
+            if (generalError != null) _accountErrors["*"] = generalError;
+            Invalidate();
+        }
+
+        private void OnTimerTick(object sender, EventArgs e)
+        {
+            double now = _clock.Elapsed.TotalSeconds;
+            float dt = (float)Math.Min(0.06, Math.Max(0.001, now - _lastFrame));
+            _lastFrame = now;
+            float ease = Math.Min(1f, dt * 11f);
+            for (int i = 0; i < 2; i++)
+            {
+                _hoverAnim[i] += (((_hoverCard == i) ? 1f : 0f) - _hoverAnim[i]) * ease;
+                _selectAnim[i] += (((IndexOf(_selected) == i) ? 1f : 0f) - _selectAnim[i]) * ease;
+            }
+            _buttonHoverAnim += ((_hoverButton && !_busy ? 1f : 0f) - _buttonHoverAnim) * Math.Min(1f, dt * 15f);
+            _buttonPressAnim += ((_pressButton ? 1f : 0f) - _buttonPressAnim) * Math.Min(1f, dt * 24f);
+            _launcherHoverAnim += ((_hoverLauncher && !_busy ? 1f : 0f) - _launcherHoverAnim) * Math.Min(1f, dt * 15f);
+            _launcherPressAnim += ((_pressLauncher ? 1f : 0f) - _launcherPressAnim) * Math.Min(1f, dt * 24f);
+            _gachaHoverAnim += ((_hoverGacha && !_busy ? 1f : 0f) - _gachaHoverAnim) * Math.Min(1f, dt * 15f);
+            _accountHoverAnim += ((_hoverAccount && !_busy ? 1f : 0f) - _accountHoverAnim) * Math.Min(1f, dt * 15f);
+            _accountRefreshHoverAnim += ((_hoverAccountRefresh ? 1f : 0f) - _accountRefreshHoverAnim) * Math.Min(1f, dt * 16f);
+            _settingsHoverAnim += ((_hoverSettings && !_busy ? 1f : 0f) - _settingsHoverAnim) * Math.Min(1f, dt * 15f);
+            _predownloadHoverAnim += ((_hoverPredownload && !_busy ? 1f : 0f) - _predownloadHoverAnim) * Math.Min(1f, dt * 15f);
+            _closeHoverAnim += ((_hoverClose ? 1f : 0f) - _closeHoverAnim) * Math.Min(1f, dt * 16f);
+            _minHoverAnim += ((_hoverMin ? 1f : 0f) - _minHoverAnim) * Math.Min(1f, dt * 16f);
+            bool moving = Math.Abs(_buttonHoverAnim - (_hoverButton && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_buttonPressAnim - (_pressButton ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_launcherHoverAnim - (_hoverLauncher && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_launcherPressAnim - (_pressLauncher ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_gachaHoverAnim - (_hoverGacha && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_accountHoverAnim - (_hoverAccount && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_accountRefreshHoverAnim - (_hoverAccountRefresh ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_settingsHoverAnim - (_hoverSettings && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_predownloadHoverAnim - (_hoverPredownload && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_closeHoverAnim - (_hoverClose ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_minHoverAnim - (_hoverMin ? 1f : 0f)) > 0.004f;
+            for (int i = 0; i < _tierHoverAnim.Length; i++)
+            {
+                float tierTarget = _hoverTier == i && !_busy ? 1f : 0f;
+                if (Math.Abs(_tierHoverAnim[i] - tierTarget) > 0.004f) moving = true;
+                _tierHoverAnim[i] += (tierTarget - _tierHoverAnim[i]) * Math.Min(1f, dt * 16f);
+            }
+            for (int i = 0; i < 2; i++)
+            {
+                if (Math.Abs(_hoverAnim[i] - (_hoverCard == i ? 1f : 0f)) > 0.004f) moving = true;
+                if (Math.Abs(_selectAnim[i] - (IndexOf(_selected) == i ? 1f : 0f)) > 0.004f) moving = true;
+            }
+            if (!_busy && now - _lastPoll > 0.72)
+            {
+                _lastPoll = now;
+                bool deep = now - _lastDeep > 5.0;
+                RefreshStatus(deep);
+            }
+            if (!_accountBusy && (DateTime.UtcNow - _accountLastAttemptUtc).TotalSeconds >= AccountAutoRefreshSeconds)
+                StartHomeAccountRefresh();
+            if (!_integrityBusy && (DateTime.UtcNow - _lastIntegrityUtc).TotalSeconds >= IntegrityRefreshSeconds)
+                StartIntegrityCheck();
+            // Animate interactions smoothly, but do not keep a full GDI+ repaint running
+            // continuously while the window is sitting idle or minimized.
+            if (WindowState != FormWindowState.Minimized && (moving || now - _lastPaint > 0.32))
+            {
+                _lastPaint = now;
+                Invalidate();
+            }
+        }
+
+        private Presentation BuildPresentation()
+        {
+            Presentation p = new Presentation();
+            Color accentA = AccentA(_selected);
+            Color accentB = AccentB(_selected);
+            p.Accent = accentA;
+            p.ButtonA = accentA;
+            p.ButtonB = accentB;
+            p.Enabled = true;
+            p.LauncherEnabled = false;
+            p.Pulse = false;
+            if (_status == null)
+            {
+                p.Enabled = false;
+                p.ButtonText = "正在读取状态…";
+                p.StatusTitle = "正在读取状态";
+                p.StatusDetail = "正在核对目录入口与官方启动器。";
+                p.Accent = Palette.Muted;
+                return p;
+            }
+            if (_busy)
+            {
+                p.Enabled = false;
+                p.ButtonText = _busyText;
+                p.StatusTitle = _busyText;
+                p.StatusDetail = String.IsNullOrEmpty(_busyDetail) ? "请稍候，不要关闭工具或运行中的程序。" : _busyDetail;
+                p.Accent = Palette.Amber;
+                p.Pulse = true;
+                return p;
+            }
+            if (!_status.IsReady)
+            {
+                p.Enabled = _status.CanMigrate && !_status.GameRunning && !_status.UpdaterRunning && !_status.LauncherRunning;
+                p.ButtonText = _status.LauncherRunning ? "请先退出官方启动器" :
+                    (_status.CanMigrate ? "整理目录并启用切换  →" : "目录需要检查");
+                p.StatusTitle = _status.Heading;
+                p.StatusDetail = _status.LauncherRunning
+                    ? "请从任务栏或系统托盘完全退出官方启动器后再整理；工具不会强制结束官方进程。"
+                    : _status.Detail;
+                p.Accent = Palette.Amber;
+                p.ButtonA = Color.FromArgb(255, 197, 116);
+                p.ButtonB = Color.FromArgb(246, 161, 102);
+                p.Pulse = true;
+                return p;
+            }
+            string activeName = Regions.DisplayName(Regions.Parse(_status.ActiveKey));
+            string selectedName = Regions.DisplayName(_selected);
+            string tier = GetLaunchTier(_selected);
+            if (_status.GameRunning)
+            {
+                p.Enabled = true;
+                p.KillMode = true;
+                p.ButtonText = "关闭客户端 / 游戏";
+                p.StatusTitle = activeName + "游戏正在运行";
+                p.StatusDetail = "可结束游戏及其子进程；不会关闭官方启动器。未保存的游戏进度可能丢失。";
+                p.Accent = Palette.Danger;
+                p.ButtonA = Color.FromArgb(255, 129, 112);
+                p.ButtonB = Color.FromArgb(231, 76, 104);
+                p.Pulse = false;
+                return p;
+            }
+            if (_status.UpdaterRunning)
+            {
+                p.Enabled = false;
+                p.ButtonText = "官方启动器正在更新";
+                p.StatusTitle = "检测到更新程序正在运行";
+                p.StatusDetail = "请等待官方更新或校验完成，工具不会中断官方进程。";
+                p.Accent = Palette.Amber;
+                p.ButtonA = Palette.Amber;
+                p.ButtonB = Palette.Amber;
+                p.Pulse = true;
+                return p;
+            }
+            bool selectedIsActive = String.Equals(_status.ActiveKey, Regions.Key(_selected), StringComparison.OrdinalIgnoreCase);
+            if (selectedIsActive)
+            {
+                if (_status.LauncherRunning)
+                {
+                    p.Enabled = false;
+                    p.ButtonText = "请先退出官方启动器";
+                    p.StatusTitle = "官方启动器正在运行";
+                    p.StatusDetail = "请先关闭官方启动器，再从这里直接启动游戏，避免官方校验与游戏同时访问文件。";
+                    p.Accent = Palette.Amber;
+                }
+                else
+                {
+                    p.Enabled = true;
+                    p.LauncherEnabled = true;
+                    p.ButtonText = "启动" + selectedName + "游戏  →";
+                    p.StatusTitle = "一切就绪 · 当前为" + activeName;
+                    p.StatusDetail = "直接运行 Client-Win64-Shipping.exe -krqlv=" + tier + "，跳过官方启动器；更新请用右侧按钮。";
+                }
+                return p;
+            }
+            p.Enabled = !_status.LauncherRunning;
+            p.ButtonText = "切换并启动" + selectedName + "游戏  →";
+            if (_status.LauncherRunning)
+            {
+                p.ButtonText = "请先退出官方启动器";
+                p.StatusTitle = "切换前请先退出官方启动器";
+                p.StatusDetail = "请从任务栏或系统托盘完全退出官方启动器；工具不会强制结束正在运行或更新的官方进程。";
+                p.Accent = Palette.Amber;
+            }
+            else
+            {
+                p.LauncherEnabled = true;
+                p.StatusTitle = "准备从" + activeName + "切换到" + selectedName;
+                p.StatusDetail = "启动时自动切换唯一活动入口，再以 -krqlv=" + tier + " 直接运行" + selectedName + "客户端；另一版本保持不变。";
+            }
+            p.Accent = accentA;
+            return p;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.ScaleTransform(_scale, _scale);
+            RenderScene(g, _clock.Elapsed.TotalSeconds);
+        }
+
+        private void RenderScene(Graphics g, double now)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            RectangleF full = new RectangleF(0f, 0f, BaseW, BaseH);
+            using (LinearGradientBrush bg = new LinearGradientBrush(full, Palette.BgTop, Palette.BgBottom, 118f))
+                g.FillRectangle(bg, full);
+
+            float cnEnergy = 0.30f + _selectAnim[0] * 0.32f + _hoverAnim[0] * 0.12f + (_hoverCard == 0 ? 0.06f : 0f);
+            float glEnergy = 0.30f + _selectAnim[1] * 0.32f + _hoverAnim[1] * 0.12f + (_hoverCard == 1 ? 0.06f : 0f);
+            Draw.FillGlow(g, 120f, 205f, 520f, Palette.CnA, (int)(42f * cnEnergy));
+            Draw.FillGlow(g, 1045f, 230f, 550f, Palette.GlA, (int)(48f * glEnergy));
+            Draw.FillGlow(g, 580f, 690f, 520f, Color.FromArgb(92, 106, 224), 19);
+
+            foreach (Star star in _stars)
+            {
+                float twinkle = 0.68f + 0.32f * (float)Math.Sin(now * star.Speed + star.Phase);
+                int alpha = (int)(star.Alpha * twinkle * 255f);
+                if (alpha <= 0) continue;
+                Color tint = star.Tint == 0 ? Color.FromArgb(255, 205, 170) :
+                    (star.Tint == 1 ? Color.FromArgb(170, 225, 255) : Color.FromArgb(222, 232, 255));
+                using (SolidBrush brush = new SolidBrush(Color.FromArgb(alpha, tint)))
+                    g.FillEllipse(brush, star.X - star.Radius, star.Y - star.Radius, star.Radius * 2f, star.Radius * 2f);
+            }
+
+            Presentation p = BuildPresentation();
+            DrawHeader(g, now, p);
+            DrawHomeAccountStrip(g, now);
+            Draw.Text(g, "选择要启动的服务器", Fonts.Section, Palette.Text, 44f, 236f);
+            Draw.TextRight(g, "点击卡片选择  ·  启动时自动切换当前目录入口", Fonts.Hint, Palette.Muted, 1116f, 245f);
+
+            DrawCard(g, Srv.China, _cnRect, now);
+            DrawCard(g, Srv.Global, _glRect, now);
+            DrawStatusPanel(g, p, now);
+            DrawPrimaryButton(g, p, now);
+            DrawLauncherButton(g, p, now);
+            DrawFooter(g);
+
+            using (GraphicsPath outline = Draw.RoundRect(0.8f, 0.8f, BaseW - 1.6f, BaseH - 1.6f, 25.5f))
+            using (LinearGradientBrush outlineBrush = new LinearGradientBrush(full, Color.FromArgb(158, 77, 98, 148), Color.FromArgb(55, 35, 47, 76), 125f))
+            using (Pen outlinePen = new Pen(outlineBrush, 1.2f))
+                g.DrawPath(outlinePen, outline);
+        }
+
+        private void DrawHomeAccountStrip(Graphics g, double now)
+        {
+            RectangleF rect = _homeAccountRect;
+            Color accentA = AccentA(_selected);
+            Color accentB = AccentB(_selected);
+            LiveAccountSnapshot snapshot = HomeSnapshotForSelected();
+            LauncherAccountSession session = HomeSessionForSelected();
+            string key = session == null ? "" : HomeAccountKey(session);
+            string error;
+            _accountErrors.TryGetValue(key, out error);
+            using (GraphicsPath path = Draw.RoundRect(rect, 22f))
+            {
+                Color top = Palette.Mix(Color.FromArgb(23, 31, 51), accentA, snapshot != null ? 0.055f : 0.025f);
+                Color bottom = Palette.Mix(Color.FromArgb(15, 23, 41), accentB, 0.04f);
+                using (LinearGradientBrush fill = new LinearGradientBrush(rect, top, bottom, 95f)) g.FillPath(fill, path);
+                GraphicsState state = g.Save();
+                g.SetClip(path, CombineMode.Intersect);
+                Draw.FillGlow(g, rect.X + 74f, rect.Y + 62f, 180f, accentA, snapshot != null ? 34 : 14);
+                Draw.FillGlow(g, rect.Right - 295f, rect.Y + 118f, 220f, accentB, snapshot != null ? 17 : 7);
+                g.Restore(state);
+                using (LinearGradientBrush border = new LinearGradientBrush(rect, Palette.Alpha(accentA, snapshot != null ? 126 : 67), Color.FromArgb(38, 49, 75), 10f))
+                using (Pen pen = new Pen(border, 1.15f)) g.DrawPath(pen, path);
+            }
+            float cy = rect.Y + 61f;
+            if (snapshot == null)
+            {
+                using (SolidBrush dot = new SolidBrush(Palette.Alpha(accentA, 230))) g.FillEllipse(dot, rect.X + 25f, cy - 4f, 8f, 8f);
+                Draw.Text(g, "实时账号 · " + Regions.DisplayName(_selected), Fonts.StatusTitle, Palette.Text, rect.X + 44f, rect.Y + 23f);
+                string detail = session == null
+                    ? "打开并登录" + Regions.DisplayName(_selected) + "官方启动器并进入首页，账号数据会自动显示在这里。"
+                    : "正在读取官方启动器会话，请稍候…";
+                if (!String.IsNullOrEmpty(error)) detail = "暂未取得实时数据：" + error + "  可在官方启动器首页加载后点右侧刷新。";
+                Draw.Text(g, detail, Fonts.StatusDetail, Palette.TextSoft, rect.X + 44f, rect.Y + 54f);
+                Draw.Text(g, _accountBusy ? "正在连接官方 SDK 接口…" : "自动刷新周期：每 5 分钟 · 仅只读本机官方启动器会话", Fonts.Indicator, Palette.Muted, rect.X + 44f, rect.Y + 79f);
+                DrawHomeRefreshButton(g, accentA, now);
+                return;
+            }
+            AccountGameData d = snapshot.Data;
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            int energy = d.PredictedEnergy(nowMs);
+            // Identity
+            float cx = rect.X + 39f;
+            using (GraphicsPath circle = new GraphicsPath())
+            {
+                circle.AddEllipse(cx - 25f, cy - 25f, 50f, 50f);
+                using (LinearGradientBrush fill = new LinearGradientBrush(new RectangleF(cx - 25f, cy - 25f, 50f, 50f), Palette.Mix(accentA, Color.FromArgb(25, 36, 56), 0.42f), Color.FromArgb(20, 29, 48), 60f)) g.FillPath(fill, circle);
+                using (Pen ring = new Pen(Palette.Alpha(accentA, 205), 1.6f)) g.DrawPath(ring, circle);
+            }
+            string initial = String.IsNullOrEmpty(d.Name) ? "?" : d.Name.Substring(0, 1).ToUpperInvariant();
+            Draw.TextCenter(g, initial, Fonts.Brand, Color.White, new RectangleF(cx - 24f, cy - 23f, 48f, 47f));
+            Draw.Text(g, d.Name, Fonts.Brand, Palette.Text, rect.X + 78f, rect.Y + 15f);
+            string levelLine = "联觉等级 " + d.Level + "  ·  索拉等级 " + d.WorldLevel;
+            Draw.Text(g, levelLine, Fonts.Locale, Palette.Mix(accentA, Color.White, 0.15f), rect.X + 79f, rect.Y + 54f);
+            Draw.Text(g, "特征码 " + d.Id.ToString(CultureInfo.InvariantCulture), Fonts.StatusDetail, Palette.TextSoft, rect.X + 79f, rect.Y + 79f);
+            // Vertical divider between identity and metrics.
+            using (Pen sep = new Pen(Color.FromArgb(54, 91, 112, 144), 1f)) g.DrawLine(sep, rect.X + 286f, rect.Y + 21f, rect.X + 286f, rect.Bottom - 21f);
+            float startX = rect.X + 302f;
+            float colW = 167f;
+            DrawHomeMetric(g, startX, rect.Y + 20f, _iconEnergy, "结晶波片", energy.ToString("N0"), "/ " + d.MaxEnergy.ToString("N0"),
+                energy >= d.MaxEnergy ? "波片已回满" : (d.EnergyRecoverTime > nowMs ? FormatHomeDuration(d.EnergyRecoverTime - nowMs) + "后回满" : "每 6 分钟恢复 1 点"), accentA, 0);
+            DrawHomeMetric(g, startX + colW, rect.Y + 20f, _iconLiveness, "活跃度", d.Liveness.ToString("N0"), "/ " + d.LivenessMaxCount.ToString("N0"),
+                d.Liveness >= d.LivenessMaxCount ? "今日活跃度已满" : "每日活跃任务", Color.FromArgb(255, 211, 142), 1);
+            DrawHomeMetric(g, startX + colW * 2f, rect.Y + 20f, _iconStore, "结晶波频", d.StoreEnergy.ToString("N0"), "/ " + d.MaxStoreEnergy.ToString("N0"),
+                "溢出波片存储", Color.FromArgb(129, 224, 137), 2);
+            DrawHomeMetric(g, startX + colW * 3f, rect.Y + 20f, _iconPass, "先遣电台 · Lv." + d.BattlePass.Level, d.BattlePass.WeekExp.ToString("N0"), "/ " + d.BattlePass.WeekMaxExp.ToString("N0"),
+                "本周经验", Color.FromArgb(244, 200, 143), 3);
+            // Live state line beneath the metrics.
+            string status;
+            Color statusColor;
+            if (_accountBusy)
+            {
+                status = "● 正在向官方接口刷新实时数据…";
+                statusColor = accentA;
+            }
+            else if (!String.IsNullOrEmpty(error))
+            {
+                status = "● 缓存快照 · 实时刷新失败：" + error;
+                statusColor = Palette.Amber;
+            }
+            else if (snapshot.IsLive)
+            {
+                status = "● 实时数据 · " + snapshot.RefreshedAt.ToString("HH:mm:ss") + " 更新 · 每 5 分钟自动刷新（下次约 " + FormatHomeCountdown(300 - (DateTime.UtcNow - _accountLastAttemptUtc).TotalSeconds) + "）";
+                statusColor = Color.FromArgb(118, 224, 188);
+            }
+            else
+            {
+                status = "● 官方启动器缓存快照 · 等待实时刷新（每 5 分钟自动重试）";
+                statusColor = Palette.Amber;
+            }
+            float maxStatusWidth = 650f;
+            while (status.Length > 6 && g.MeasureString(status, Fonts.Badge, 1600, StringFormat.GenericTypographic).Width > maxStatusWidth) status = status.Substring(0, status.Length - 2);
+            if (status.EndsWith("…")) { } else if (status.Length < 10) { }
+            Draw.Text(g, status, Fonts.Badge, statusColor, startX + 2f, rect.Y + 99f);
+            DrawHomeRefreshButton(g, accentA, now);
+        }
+
+        private static string FormatHomeDuration(long ms)
+        {
+            if (ms <= 0) return "即将";
+            TimeSpan t = TimeSpan.FromMilliseconds(ms);
+            if (t.TotalHours >= 1) return ((int)t.TotalHours) + "小时" + t.Minutes + "分";
+            if (t.TotalMinutes >= 1) return t.Minutes + "分" + t.Seconds + "秒";
+            return Math.Max(1, t.Seconds) + "秒";
+        }
+
+        private static string FormatHomeCountdown(double seconds)
+        {
+            if (seconds < 0) seconds = 0;
+            int s = (int)Math.Ceiling(seconds);
+            return s >= 60 ? (s / 60) + "分" + (s % 60).ToString("00") + "秒" : s + "秒";
+        }
+
+        private void DrawHomeMetric(Graphics g, float x, float y, Bitmap icon, string label, string mainValue, string maxValue, string sub, Color accent, int index)
+        {
+            RectangleF iconRect = new RectangleF(x, y + 17f, 40f, 40f);
+            if (icon != null) g.DrawImage(icon, iconRect);
+            else using (SolidBrush b = new SolidBrush(Palette.Alpha(accent, 220))) g.FillEllipse(b, x + 4f, y + 21f, 32f, 32f);
+            Draw.Text(g, label, Fonts.Locale, Palette.Mix(accent, Palette.Text, 0.18f), x + 47f, y + 2f);
+            Draw.Text(g, mainValue, Fonts.StatValue, index == 0 ? Palette.Mix(accent, Color.White, 0.24f) : Palette.Text, x + 46f, y + 23f);
+            float mw = g.MeasureString(mainValue, Fonts.StatValue, 300, StringFormat.GenericTypographic).Width;
+            Draw.Text(g, maxValue, Fonts.Indicator, Palette.Muted, x + 51f + mw, y + 31f);
+            Draw.Text(g, sub, Fonts.Indicator, Palette.TextSoft, x + 47f, y + 53f);
+        }
+
+        private void DrawHomeRefreshButton(Graphics g, Color accent, double now)
+        {
+            RectangleF r = _homeAccountRefreshRect;
+            float hover = _accountRefreshHoverAnim;
+            using (GraphicsPath path = new GraphicsPath())
+            {
+                path.AddEllipse(r);
+                using (LinearGradientBrush fill = new LinearGradientBrush(r, Palette.Mix(Color.FromArgb(24, 34, 54), accent, 0.12f + hover * 0.19f), Color.FromArgb(17, 27, 44), 90f)) g.FillPath(fill, path);
+                using (Pen border = new Pen(Palette.Alpha(Palette.Mix(accent, Color.White, hover * 0.25f), _accountBusy ? 70 : (int)(122 + hover * 100)), 1.15f)) g.DrawPath(border, path);
+            }
+            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
+            using (Pen arrow = new Pen(Palette.Mix(accent, Color.White, 0.24f + hover * 0.25f), 1.9f))
+            {
+                arrow.StartCap = LineCap.Round; arrow.EndCap = LineCap.Round;
+                if (_accountBusy)
+                {
+                    float angle = (float)((now * 260.0) % 360.0);
+                    g.DrawArc(arrow, cx - 9f, cy - 9f, 18f, 18f, angle, 235f);
+                }
+                else
+                {
+                    g.DrawArc(arrow, cx - 9f, cy - 9f, 18f, 18f, 42f, 285f);
+                    // Arrow head at the clockwise end of the arc.
+                    float a = 42f * (float)Math.PI / 180f;
+                    float px = cx + 9f * (float)Math.Cos(a), py = cy + 9f * (float)Math.Sin(a);
+                    g.DrawLine(arrow, px - 5.5f, py - 0.8f, px, py + 0.2f);
+                    g.DrawLine(arrow, px, py + 0.2f, px + 0.6f, py - 5.4f);
+                }
+            }
+            Draw.TextCenter(g, _accountBusy ? "刷新中" : "刷新", Fonts.Badge, Palette.Muted, new RectangleF(r.X - 2f, r.Bottom + 2f, r.Width + 4f, 17f));
+        }
+
+        private void DrawHeader(Graphics g, double now, Presentation p)
+        {
+            RectangleF iconRect = new RectangleF(42f, 29f, 42f, 42f);
+            if (_appIcon != null)
+            {
+                g.DrawImage(_appIcon, iconRect);
+            }
+            else
+            {
+                using (GraphicsPath iconPath = Draw.RoundRect(iconRect, 12f))
+                using (LinearGradientBrush iconBrush = new LinearGradientBrush(iconRect, Palette.CnA, Palette.GlA, 30f))
+                    g.FillPath(iconBrush, iconPath);
+            }
+            Draw.Text(g, "鸣潮 · 双服切换台", Fonts.Brand, Palette.Text, 98f, 26f);
+            Draw.Spaced(g, "WUTHERING WAVES   /   DUAL-SERVER DESK", Fonts.Micro, Palette.Muted, 100f, 64f, 1.03f);
+            DrawSettingsButton(g);
+            DrawPredownloadButton(g);
+            DrawGachaButton(g);
+
+            if (_status != null)
+            {
+                string label;
+                Color accent;
+                if (_status.IsReady)
+                {
+                    Srv active = Regions.Parse(_status.ActiveKey);
+                    label = "当前生效  ·  " + Regions.DisplayName(active);
+                    accent = AccentA(active);
+                }
+                else
+                {
+                    label = _status.Heading;
+                    accent = Palette.Amber;
+                }
+                float textWidth = g.MeasureString(label, Fonts.Locale, 500, StringFormat.GenericTypographic).Width;
+                float pillW = textWidth + 39f;
+                RectangleF pill = new RectangleF(1044f - pillW, 32f, pillW, 34f);
+                float pulse = 0.78f + 0.22f * (float)Math.Sin(now * 2.6);
+                Draw.FillRounded(g, pill, 17f, Palette.Alpha(accent, _status.IsReady ? 23 : 20));
+                Draw.StrokeRounded(g, pill, 17f, Palette.Alpha(accent, _status.IsReady ? 85 : 72), 1.05f);
+                using (SolidBrush dot = new SolidBrush(Palette.Alpha(accent, (int)(255f * pulse))))
+                    g.FillEllipse(dot, pill.X + 15f, pill.Y + 13.2f, 7.6f, 7.6f);
+                Draw.Text(g, label, Fonts.Locale, Palette.Mix(accent, Palette.Text, 0.22f), pill.X + 29f, pill.Y + 9.2f);
+            }
+
+            DrawWindowButton(g, _closeRect, true, _closeHoverAnim);
+            DrawWindowButton(g, _minRect, false, _minHoverAnim);
+        }
+
+        private void DrawGachaButton(Graphics g)
+        {
+            RectangleF r = _gachaRect;
+            float hover = _gachaHoverAnim;
+            Color top = Palette.Mix(Color.FromArgb(24, 31, 51), Color.FromArgb(54, 47, 50), 0.35f + hover * 0.4f);
+            Color bottom = Palette.Mix(Color.FromArgb(16, 23, 40), Color.FromArgb(39, 37, 48), 0.25f + hover * 0.4f);
+            using (GraphicsPath path = Draw.RoundRect(r, 18f))
+            using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bottom, 90f))
+                g.FillPath(fill, path);
+            Draw.StrokeRounded(g, r, 18f, Palette.Alpha(Palette.CnB, (int)(92f + hover * 112f)), 1.05f);
+            float cx = r.X + 20f, cy = r.Y + r.Height / 2f + 1f;
+            PointF[] star = new PointF[]
+            {
+                new PointF(cx, cy - 7f), new PointF(cx + 2.2f, cy - 2.2f), new PointF(cx + 7f, cy),
+                new PointF(cx + 2.2f, cy + 2.2f), new PointF(cx, cy + 7f), new PointF(cx - 2.2f, cy + 2.2f),
+                new PointF(cx - 7f, cy), new PointF(cx - 2.2f, cy - 2.2f)
+            };
+            using (SolidBrush b = new SolidBrush(Palette.Mix(Palette.CnB, Color.White, hover * 0.35f)))
+                g.FillPolygon(b, star);
+            Draw.Text(g, "抽卡档案", Fonts.SmallButton, Palette.Mix(Palette.CnB, Palette.Text, hover * 0.55f), r.X + 35f, r.Y + 8.2f);
+        }
+
+        private void DrawPredownloadButton(Graphics g)
+        {
+            RectangleF r = _predownloadRect;
+            float hover = _predownloadHoverAnim;
+            Color accent = Color.FromArgb(120, 205, 235);
+            Color top = Palette.Mix(Color.FromArgb(24, 31, 51), Color.FromArgb(27, 51, 66), 0.35f + hover * 0.45f);
+            Color bottom = Palette.Mix(Color.FromArgb(16, 23, 40), Color.FromArgb(20, 38, 52), 0.25f + hover * 0.4f);
+            using (GraphicsPath path = Draw.RoundRect(r, 18f))
+            using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bottom, 90f))
+                g.FillPath(fill, path);
+            Draw.StrokeRounded(g, r, 18f, Palette.Alpha(accent, (int)(84f + hover * 110f)), 1.05f);
+            float cx = r.X + 18f, cy = r.Y + r.Height / 2f + 0.5f;
+            using (Pen glyph = new Pen(Palette.Mix(accent, Color.White, hover * 0.4f), 1.6f))
+            {
+                glyph.StartCap = glyph.EndCap = LineCap.Round;
+                g.DrawLine(glyph, cx, cy - 6.5f, cx, cy + 2.2f);
+                g.DrawLine(glyph, cx - 3.2f, cy - 0.8f, cx, cy + 2.5f);
+                g.DrawLine(glyph, cx + 3.2f, cy - 0.8f, cx, cy + 2.5f);
+                g.DrawLine(glyph, cx - 5.6f, cy + 6.2f, cx + 5.6f, cy + 6.2f);
+            }
+            Draw.Text(g, "预下载", Fonts.SmallButton, Palette.Mix(accent, Palette.Text, hover * 0.55f), r.X + 34f, r.Y + 8.2f);
+        }
+
+        private void DrawSettingsButton(Graphics g)
+        {
+            RectangleF r = _settingsRect;
+            float hover = _settingsHoverAnim;
+            Color accent = Color.FromArgb(157, 184, 235);
+            Color top = Palette.Mix(Color.FromArgb(24, 31, 51), Color.FromArgb(37, 48, 70), 0.35f + hover * 0.45f);
+            Color bottom = Palette.Mix(Color.FromArgb(16, 23, 40), Color.FromArgb(25, 35, 54), 0.25f + hover * 0.4f);
+            using (GraphicsPath path = Draw.RoundRect(r, 18f))
+            using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bottom, 90f))
+                g.FillPath(fill, path);
+            Draw.StrokeRounded(g, r, 18f, Palette.Alpha(accent, (int)(84f + hover * 110f)), 1.05f);
+            float cx = r.X + 19f, cy = r.Y + r.Height / 2f + 0.5f;
+            Color glyph = Palette.Mix(accent, Color.White, hover * 0.4f);
+            using (Pen gear = new Pen(glyph, 1.45f))
+            {
+                gear.StartCap = LineCap.Round; gear.EndCap = LineCap.Round;
+                g.DrawEllipse(gear, cx - 4.7f, cy - 4.7f, 9.4f, 9.4f);
+                for (int i = 0; i < 8; i++)
+                {
+                    double a = i * Math.PI / 4.0;
+                    g.DrawLine(gear, cx + (float)Math.Cos(a) * 5.0f, cy + (float)Math.Sin(a) * 5.0f, cx + (float)Math.Cos(a) * 7.0f, cy + (float)Math.Sin(a) * 7.0f);
+                }
+            }
+            Draw.Text(g, "设置", Fonts.SmallButton, Palette.Mix(accent, Palette.Text, hover * 0.55f), r.X + 34f, r.Y + 8.2f);
+        }
+
+        private void DrawAccountButton(Graphics g)
+        {
+            RectangleF r = _accountRect;
+            float hover = _accountHoverAnim;
+            Color accent = Palette.GlA;
+            Color top = Palette.Mix(Color.FromArgb(24, 31, 51), Color.FromArgb(32, 57, 65), 0.35f + hover * 0.4f);
+            Color bottom = Palette.Mix(Color.FromArgb(16, 23, 40), Color.FromArgb(23, 44, 54), 0.25f + hover * 0.4f);
+            using (GraphicsPath path = Draw.RoundRect(r, 18f))
+            using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bottom, 90f))
+                g.FillPath(fill, path);
+            Draw.StrokeRounded(g, r, 18f, Palette.Alpha(accent, (int)(92f + hover * 112f)), 1.05f);
+            float cx = r.X + 20f, cy = r.Y + r.Height / 2f;
+            using (Pen bars = new Pen(Palette.Mix(accent, Color.White, hover * 0.35f), 2f))
+            {
+                bars.StartCap = LineCap.Round; bars.EndCap = LineCap.Round;
+                float[] heights = { 5f, 9f, 13f };
+                for (int i = 0; i < 3; i++)
+                    g.DrawLine(bars, cx - 6f + i * 5.5f, cy + 6f, cx - 6f + i * 5.5f, cy + 6f - heights[i]);
+            }
+            Draw.Text(g, "实时面板", Fonts.SmallButton, Palette.Mix(accent, Palette.Text, hover * 0.55f), r.X + 35f, r.Y + 8.2f);
+        }
+
+        private void DrawWindowButton(Graphics g, RectangleF rect, bool close, float hover)
+        {
+            if (hover > 0.01f)
+            {
+                Color baseColor = close ? Palette.Danger : Color.FromArgb(42, 52, 76);
+                Draw.FillRounded(g, rect, 11f, Palette.Alpha(baseColor, (int)(hover * (close ? 225f : 205f))));
+            }
+            Color glyph = Palette.Mix(Palette.Muted, close && hover > 0.5f ? Color.White : Palette.Text, hover * 0.92f);
+            using (Pen pen = new Pen(glyph, 1.55f))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                float cx = rect.X + rect.Width / 2f;
+                float cy = rect.Y + rect.Height / 2f;
+                if (close)
+                {
+                    g.DrawLine(pen, cx - 5.2f, cy - 5.2f, cx + 5.2f, cy + 5.2f);
+                    g.DrawLine(pen, cx + 5.2f, cy - 5.2f, cx - 5.2f, cy + 5.2f);
+                }
+                else
+                {
+                    g.DrawLine(pen, cx - 5.4f, cy + 0.5f, cx + 5.4f, cy + 0.5f);
+                }
+            }
+        }
+
+        private void DrawCard(Graphics g, Srv region, RectangleF rect, double now)
+        {
+            int index = IndexOf(region);
+            bool active = _status != null && _status.IsReady && String.Equals(_status.ActiveKey, Regions.Key(region), StringComparison.OrdinalIgnoreCase);
+            bool selected = _selected == region;
+            float hover = _hoverAnim[index];
+            float sel = _selectAnim[index];
+            Color a1 = AccentA(region);
+            Color a2 = AccentB(region);
+            RegionSnapshotInfo info = _status != null ? _status.For(region) : null;
+
+            using (GraphicsPath path = Draw.RoundRect(rect, 25f))
+            {
+                Color top = Palette.Mix(Color.FromArgb(23, 30, 49), Color.FromArgb(32, 41, 65), hover * 0.64f);
+                Color bottom = Palette.Mix(Color.FromArgb(15, 21, 36), Color.FromArgb(19, 27, 46), hover * 0.52f);
+                top = Palette.Mix(top, a1, 0.035f + sel * 0.035f + (active ? 0.018f : 0f));
+                bottom = Palette.Mix(bottom, a2, 0.022f + sel * 0.024f);
+                using (LinearGradientBrush fill = new LinearGradientBrush(rect, top, bottom, 90f))
+                    g.FillPath(fill, path);
+
+                GraphicsState state = g.Save();
+                g.SetClip(path, CombineMode.Intersect);
+                int rightGlow = (int)(14f + hover * 11f + sel * 32f + (active ? 20f : 0f) + 6f * (float)Math.Sin(now * 1.8 + index));
+                Draw.FillGlow(g, rect.Right - 100f, rect.Top + 150f, 185f, a1, rightGlow);
+                Draw.FillGlow(g, rect.Right - 136f, rect.Top + 80f, 130f, a2, (int)(sel * 22f + (active ? 15f : 0f) + hover * 5f));
+                // A very soft accent sheen along the top edge.
+                RectangleF sheen = new RectangleF(rect.X + 24f, rect.Y + 1f, rect.Width - 48f, 2f);
+                using (LinearGradientBrush sheenBrush = new LinearGradientBrush(sheen, Palette.Alpha(a1, 0), Palette.Alpha(a1, 0), 0f))
+                {
+                    ColorBlend blend = new ColorBlend(3);
+                    blend.Colors = new Color[] { Palette.Alpha(a1, 0), Palette.Alpha(a1, (int)(65f * (0.25f + sel * 0.5f + (active ? 0.3f : 0f)))), Palette.Alpha(a1, 0) };
+                    blend.Positions = new float[] { 0f, 0.5f, 1f };
+                    sheenBrush.InterpolationColors = blend;
+                    g.FillRectangle(sheenBrush, sheen);
+                }
+                g.Restore(state);
+
+                DrawEmblem(g, rect.Right - 108f, rect.Top + 151f, a1, a2, active, selected, hover);
+
+                string locale = region == Srv.China ? "CN   /   官方服务器" : "GLOBAL   /   海外官方服务器";
+                Draw.Text(g, locale, Fonts.Locale, Palette.Mix(a1, Palette.Text, selected ? 0.12f : 0.28f), rect.X + 30f, rect.Top + 28f);
+                string title = region == Srv.China ? "国服" : "国际服";
+                Draw.Text(g, title, Fonts.CardTitle, Palette.Text, rect.X + 29f, rect.Top + 58f);
+                string sub = region == Srv.China ? "国服官方启动器  ·  中国大陆区" : "国际服官方启动器  ·  海外区";
+                Draw.Text(g, sub, Fonts.CardSub, Palette.TextSoft, rect.X + 30f, rect.Top + 132f);
+
+                DrawBadge(g, rect, active, selected, a1, a2);
+
+                RectangleF divider = new RectangleF(rect.X + 30f, rect.Top + 183f, rect.Width - 60f, 1f);
+                using (LinearGradientBrush line = new LinearGradientBrush(divider, Color.FromArgb(72, 91, 117, 158), Color.FromArgb(14, 91, 117, 158), 0f))
+                    g.FillRectangle(line, divider);
+
+                string version = info != null && !String.IsNullOrEmpty(info.GameVersion) ? info.GameVersion : "--";
+                string tier = info != null ? GetLaunchTier(region).ToUpperInvariant() : "--";
+                string size = info != null && info.GameBytes > 0 ? (info.GameBytes / 1073741824.0).ToString("0.0") + " GB" : "--";
+                float statY = rect.Top + 198f;
+                DrawStat(g, rect.X + 30f, statY, "游戏版本", version, a1, selected);
+                DrawStat(g, rect.X + 171f, statY, "画质资源", tier, a1, selected);
+                DrawStat(g, rect.X + 301f, statY, "占用空间", size, a1, selected);
+                DrawIntegritySummary(g, rect, region, a1);
+
+                DrawIndicator(g, rect, active, selected, a1);
+                DrawLaunchTierSelector(g, region, rect, info, a1, a2);
+
+                if (active)
+                {
+                    using (Pen halo = new Pen(Palette.Alpha(a1, 20), 9f)) g.DrawPath(halo, path);
+                    using (Pen halo2 = new Pen(Palette.Alpha(a1, 35), 4.8f)) g.DrawPath(halo2, path);
+                    using (LinearGradientBrush border = new LinearGradientBrush(rect, Palette.Mix(a1, Color.White, 0.08f), Palette.Mix(a2, Color.White, 0.06f), 24f))
+                    using (Pen pen = new Pen(border, 2.15f))
+                        g.DrawPath(pen, path);
+                }
+                else if (selected)
+                {
+                    using (Pen halo = new Pen(Palette.Alpha(a1, 15), 6f)) g.DrawPath(halo, path);
+                    using (LinearGradientBrush border = new LinearGradientBrush(rect, Palette.Alpha(a1, 238), Palette.Alpha(a2, 225), 24f))
+                    using (Pen pen = new Pen(border, 1.9f))
+                        g.DrawPath(pen, path);
+                }
+                else
+                {
+                    Color borderColor = Palette.Mix(Color.FromArgb(38, 48, 72), Palette.Alpha(a1, 205), hover * 0.58f);
+                    using (Pen pen = new Pen(borderColor, 1.15f + hover * 0.35f))
+                        g.DrawPath(pen, path);
+                }
+            }
+        }
+
+        private void DrawEmblem(Graphics g, float cx, float cy, Color a1, Color a2, bool active, bool selected, float hover)
+        {
+            float energy = active ? 1f : (selected ? 0.88f : 0.52f + hover * 0.25f);
+            float ringAlpha = 55f + 60f * energy;
+            using (Pen ring = new Pen(Palette.Alpha(a1, (int)ringAlpha), 1.15f))
+                g.DrawEllipse(ring, cx - 70f, cy - 70f, 140f, 140f);
+            using (Pen ring2 = new Pen(Palette.Alpha(a2, (int)(30f + 38f * energy)), 1f))
+                g.DrawEllipse(ring2, cx - 57f, cy - 57f, 114f, 114f);
+
+            RectangleF arcRect = new RectangleF(cx - 44f, cy - 44f, 88f, 88f);
+            using (Pen arc = new Pen(Palette.Alpha(Palette.Mix(a1, a2, 0.3f), (int)(150f + 95f * energy)), 5.0f))
+            {
+                arc.StartCap = LineCap.Round;
+                arc.EndCap = LineCap.Round;
+                g.DrawArc(arc, cx - 44f, cy - 44f, 88f, 88f, 130f, 224f);
+            }
+            using (Pen inner = new Pen(Palette.Alpha(a2, (int)(112f + 110f * energy)), 2.8f))
+            {
+                inner.StartCap = LineCap.Round;
+                inner.EndCap = LineCap.Round;
+                g.DrawArc(inner, cx - 27f, cy - 27f, 54f, 54f, -71f, 135f);
+            }
+            using (SolidBrush dot = new SolidBrush(Palette.Alpha(Palette.Mix(a2, Color.White, 0.22f), (int)(160f + 85f * energy))))
+                g.FillEllipse(dot, cx - 4.3f, cy - 4.3f, 8.6f, 8.6f);
+            using (SolidBrush satellite = new SolidBrush(Palette.Alpha(Palette.Mix(a2, Color.White, 0.2f), (int)(130f + 110f * energy))))
+                g.FillEllipse(satellite, cx + 61f, cy - 35f, 6.2f, 6.2f);
+            using (SolidBrush satellite2 = new SolidBrush(Palette.Alpha(a1, (int)(100f + 105f * energy))))
+                g.FillEllipse(satellite2, cx - 67.5f, cy + 33f, 4f, 4f);
+            using (Pen spark = new Pen(Palette.Alpha(Palette.Mix(a2, Color.White, 0.3f), (int)(190f * energy + 40f)), 1.2f))
+            {
+                spark.StartCap = LineCap.Round;
+                spark.EndCap = LineCap.Round;
+                g.DrawLine(spark, cx + 46f, cy - 59f, cx + 46f, cy - 49f);
+                g.DrawLine(spark, cx + 41f, cy - 54f, cx + 51f, cy - 54f);
+            }
+        }
+
+        private void DrawBadge(Graphics g, RectangleF rect, bool active, bool selected, Color a1, Color a2)
+        {
+            if (!active && !selected) return;
+            string label = active ? "当前生效" : "已选择";
+            float textW = g.MeasureString(label, Fonts.Badge, 220, StringFormat.GenericTypographic).Width;
+            float dotAllowance = active ? 16f : 0f;
+            float w = textW + 26f + dotAllowance;
+            RectangleF badge = new RectangleF(rect.Right - 25f - w, rect.Top + 24f, w, 29f);
+            if (active)
+            {
+                using (GraphicsPath bp = Draw.RoundRect(badge, 14.5f))
+                using (LinearGradientBrush brush = new LinearGradientBrush(badge, a1, a2, 12f))
+                    g.FillPath(brush, bp);
+                using (SolidBrush dot = new SolidBrush(Color.FromArgb(218, 14, 21, 35)))
+                    g.FillEllipse(dot, badge.X + 13f, badge.Y + 10.7f, 7.5f, 7.5f);
+                Draw.Text(g, label, Fonts.Badge, Color.FromArgb(19, 23, 36), badge.X + 27f + dotAllowance - 4f, badge.Y + 7.1f);
+            }
+            else
+            {
+                Draw.FillRounded(g, badge, 14.5f, Palette.Alpha(a1, 28));
+                Draw.StrokeRounded(g, badge, 14.5f, Palette.Alpha(a1, 135), 1f);
+                Draw.Text(g, label, Fonts.Badge, Palette.Mix(a1, Palette.Text, 0.25f), badge.X + 13f, badge.Y + 7.1f);
+            }
+        }
+
+        private void DrawStat(Graphics g, float x, float y, string label, string value, Color accent, bool selected)
+        {
+            Draw.Text(g, label, Fonts.StatLabel, Palette.Muted, x, y);
+            Draw.Text(g, value, Fonts.StatValue, Palette.Mix(Palette.Text, accent, selected ? 0.12f : 0.02f), x, y + 20f);
+        }
+
+        private void DrawIndicator(Graphics g, RectangleF rect, bool active, bool selected, Color accent)
+        {
+            float cx = rect.X + 35f;
+            float cy = rect.Top + 329f;
+            string label;
+            Color textColor;
+            bool filled = selected;
+            if (active && selected)
+            {
+                label = "当前生效  ·  已选择";
+                textColor = Palette.Mix(accent, Palette.Text, 0.18f);
+            }
+            else if (active)
+            {
+                label = "当前生效  ·  未选择";
+                textColor = Palette.Mix(accent, Palette.TextSoft, 0.35f);
+            }
+            else if (selected)
+            {
+                label = "已选择  ·  启动时自动切换到此版本";
+                textColor = Palette.TextSoft;
+            }
+            else
+            {
+                label = "点击选择此版本";
+                textColor = Palette.Muted;
+            }
+            if (filled)
+            {
+                using (SolidBrush fill = new SolidBrush(accent))
+                    g.FillEllipse(fill, cx - 4.6f, cy - 4.6f, 9.2f, 9.2f);
+                using (Pen tick = new Pen(Color.FromArgb(215, 12, 18, 30), 1.35f))
+                {
+                    tick.StartCap = LineCap.Round;
+                    tick.EndCap = LineCap.Round;
+                    g.DrawLine(tick, cx - 2.1f, cy + 0.05f, cx - 0.45f, cy + 1.7f);
+                    g.DrawLine(tick, cx - 0.45f, cy + 1.7f, cx + 2.4f, cy - 1.5f);
+                }
+            }
+            else
+            {
+                Color ringColor = active ? accent : Palette.Faint;
+                using (Pen ring = new Pen(ringColor, 1.3f))
+                    g.DrawEllipse(ring, cx - 4.3f, cy - 4.3f, 8.6f, 8.6f);
+            }
+            Draw.Text(g, label, Fonts.Indicator, textColor, rect.X + 49f, cy - 9.2f);
+        }
+
+        private void DrawLaunchTierSelector(Graphics g, Srv region, RectangleF rect, RegionSnapshotInfo info, Color accentA, Color accentB)
+        {
+            if (info == null) return;
+            RectangleF[] rects = LaunchTierRects(region);
+            int regionOffset = IndexOf(region) * 3;
+            string chosen = GetLaunchTier(region);
+            Draw.Text(g, "启动档位", Fonts.Badge, Palette.Muted, rects[0].X - 57f, rects[0].Y + 5.4f);
+            for (int i = 0; i < 3; i++)
+            {
+                string tier = LaunchTierNames[i];
+                bool available = TierAvailable(region, tier);
+                TierIntegrity report = IntegrityFor(region, tier);
+                bool incomplete = report != null && report.Checked && !report.Complete;
+                bool selected = available && chosen == tier;
+                float hover = _tierHoverAnim[regionOffset + i];
+                RectangleF r = rects[i];
+                using (GraphicsPath path = Draw.RoundRect(r, 9f))
+                {
+                    if (selected)
+                    {
+                        Color c1 = Palette.Mix(accentA, Color.White, 0.08f + hover * 0.12f);
+                        Color c2 = Palette.Mix(accentB, Color.White, 0.04f + hover * 0.08f);
+                        using (LinearGradientBrush fill = new LinearGradientBrush(r, c1, c2, 12f)) g.FillPath(fill, path);
+                        Draw.TextCenter(g, tier.ToUpperInvariant(), Fonts.Badge, Color.FromArgb(13, 22, 35),
+                            new RectangleF(r.X, r.Y, r.Width - 15f, r.Height));
+                        float tickX = r.Right - 10.5f;
+                        float tickY = r.Y + r.Height / 2f;
+                        using (Pen shadow = new Pen(Color.FromArgb(150, 10, 18, 30), 3.4f))
+                        using (Pen tick = new Pen(Palette.Success, 1.9f))
+                        {
+                            shadow.StartCap = shadow.EndCap = LineCap.Round;
+                            tick.StartCap = tick.EndCap = LineCap.Round;
+                            foreach (Pen pen in new Pen[] { shadow, tick })
+                            {
+                                g.DrawLine(pen, tickX - 2.6f, tickY + 0.1f, tickX - 0.8f, tickY + 1.9f);
+                                g.DrawLine(pen, tickX - 0.8f, tickY + 1.9f, tickX + 2.7f, tickY - 2.1f);
+                            }
+                        }
+                    }
+                    else if (available)
+                    {
+                        using (SolidBrush fill = new SolidBrush(Palette.Alpha(Palette.Mix(Color.FromArgb(22, 31, 51), accentA, 0.10f + hover * 0.14f), (int)(210 + hover * 35)))) g.FillPath(fill, path);
+                        using (Pen border = new Pen(Palette.Alpha(accentA, (int)(105 + hover * 120)), 1f)) g.DrawPath(border, path);
+                        Draw.TextCenter(g, tier.ToUpperInvariant(), Fonts.Badge, Palette.Mix(accentA, Color.White, 0.2f + hover * 0.3f), r);
+                    }
+                    else
+                    {
+                        using (SolidBrush fill = new SolidBrush(Color.FromArgb(18, 25, 42))) g.FillPath(fill, path);
+                        using (Pen border = new Pen(incomplete ? Palette.Alpha(Palette.Amber, (int)(120 + hover * 110)) :
+                            Palette.Alpha(Palette.Mix(Color.FromArgb(48, 59, 83), Palette.Amber, hover * 0.35f), 255), 1f)) g.DrawPath(border, path);
+                        Draw.TextCenter(g, tier.ToUpperInvariant(), Fonts.Badge, Color.FromArgb(hover > 0.1f ? 150 : 83, hover > 0.1f ? 166 : 99, hover > 0.1f ? 190 : 127), r);
+                        if (incomplete) Draw.Text(g, "!", Fonts.Badge, Palette.Amber, r.Right - 10f, r.Y + 4.5f);
+                    }
+                }
+            }
+        }
+
+        private void DrawIntegritySummary(Graphics g, RectangleF rect, Srv region, Color accent)
+        {
+            string[] parts = new string[3];
+            for (int i = 0; i < 3; i++)
+            {
+                string tier = LaunchTierNames[i];
+                TierIntegrity report = IntegrityFor(region, tier);
+                string state = report == null ? "校验中" :
+                    (!report.Checked ? "未校验" : (report.Complete ? "✓完整" : "缺" + report.Missing + "项"));
+                parts[i] = tier.ToUpperInvariant() + " " + state;
+            }
+            Draw.Text(g, "资源校验  ·  " + String.Join("    ", parts), Fonts.Indicator,
+                Palette.Mix(accent, Palette.TextSoft, 0.45f), rect.X + 30f, rect.Top + 258f);
+        }
+
+        private void DrawStatusPanel(Graphics g, Presentation p, double now)
+        {
+            RectangleF rect = _statusRect;
+            using (GraphicsPath path = Draw.RoundRect(rect, 20f))
+            using (LinearGradientBrush fill = new LinearGradientBrush(rect, Color.FromArgb(19, 27, 46), Color.FromArgb(13, 20, 36), 90f))
+                g.FillPath(fill, path);
+            Draw.StrokeRounded(g, rect, 20f, Color.FromArgb(38, 49, 75), 1.1f);
+
+            float cx = rect.X + 30f;
+            float cy = rect.Y + 29f;
+            if (p.Pulse)
+            {
+                float wave = (float)((now * 1.1) % 1.0);
+                using (Pen ring = new Pen(Palette.Alpha(p.Accent, (int)(90f * (1f - wave))), 1.3f))
+                    g.DrawEllipse(ring, cx - 7f - wave * 9f, cy - 7f - wave * 9f, 14f + wave * 18f, 14f + wave * 18f);
+            }
+            Draw.FillGlow(g, cx, cy, 21f, p.Accent, p.Pulse ? 78 : 48);
+            using (SolidBrush dot = new SolidBrush(p.Accent))
+                g.FillEllipse(dot, cx - 4.3f, cy - 4.3f, 8.6f, 8.6f);
+
+            float textX = rect.X + 51f;
+            Draw.Text(g, p.StatusTitle, Fonts.StatusTitle, Palette.Text, textX, rect.Y + 13f);
+            Draw.Text(g, p.StatusDetail, Fonts.StatusDetail, Palette.TextSoft, textX, rect.Y + 40f);
+        }
+
+        private void DrawPrimaryButton(Graphics g, Presentation p, double now)
+        {
+            RectangleF rect = _primaryRect;
+            bool enabled = p.Enabled && !_busy;
+            float hover = enabled ? _buttonHoverAnim : 0f;
+            float press = _pressButton ? _buttonPressAnim : 0f;
+            if (enabled)
+            {
+                int glow = (int)(45f + hover * 35f + 7f * (float)Math.Sin(now * 2.0));
+                Draw.FillGlow(g, rect.X + rect.Width / 2f, rect.Y + rect.Height / 2f + 8f, 218f, p.Accent, glow);
+            }
+            RectangleF drawRect = new RectangleF(rect.X, rect.Y + press * 1.6f, rect.Width, rect.Height);
+            using (GraphicsPath path = Draw.RoundRect(drawRect, 19f))
+            {
+                if (enabled)
+                {
+                    Color c1 = Palette.Mix(p.ButtonA, Color.White, hover * 0.14f);
+                    Color c2 = Palette.Mix(p.ButtonB, Color.White, hover * 0.1f);
+                    using (LinearGradientBrush fill = new LinearGradientBrush(drawRect, c1, c2, 12f))
+                        g.FillPath(fill, path);
+                    GraphicsState state = g.Save();
+                    g.SetClip(path, CombineMode.Intersect);
+                    RectangleF gloss = new RectangleF(drawRect.X, drawRect.Y, drawRect.Width, drawRect.Height * 0.52f);
+                    using (LinearGradientBrush glossBrush = new LinearGradientBrush(gloss, Color.FromArgb(52, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                        g.FillRectangle(glossBrush, gloss);
+                    g.Restore(state);
+                    Draw.TextCenter(g, p.ButtonText, Fonts.Button, Color.FromArgb(15, 22, 36), drawRect);
+                }
+                else
+                {
+                    using (LinearGradientBrush fill = new LinearGradientBrush(drawRect, Color.FromArgb(25, 33, 53), Color.FromArgb(18, 25, 42), 90f))
+                        g.FillPath(fill, path);
+                    using (Pen border = new Pen(Color.FromArgb(43, 55, 81), 1.1f))
+                        g.DrawPath(border, path);
+                    Draw.TextCenter(g, p.ButtonText, Fonts.Button, Color.FromArgb(113, 127, 153), drawRect);
+                }
+            }
+            string tier = _status != null ? GetLaunchTier(_selected) : "uhd";
+            Draw.TextCenter(g, "直启 -krqlv=" + tier + "  ·  更新请用官方启动器", Fonts.Footer, Palette.Muted,
+                new RectangleF(760f, rect.Bottom + 8f, 356f, 20f));
+        }
+
+        private void DrawLauncherButton(Graphics g, Presentation p, double now)
+        {
+            RectangleF rect = _launcherRect;
+            bool enabled = p.LauncherEnabled && !_busy;
+            float hover = enabled ? _launcherHoverAnim : 0f;
+            float press = _pressLauncher ? _launcherPressAnim : 0f;
+            RectangleF drawRect = new RectangleF(rect.X, rect.Y + press * 1.6f, rect.Width, rect.Height);
+            using (GraphicsPath path = Draw.RoundRect(drawRect, 19f))
+            {
+                if (enabled)
+                {
+                    Color top = Palette.Mix(Color.FromArgb(24, 32, 53), p.ButtonA, 0.16f + hover * 0.12f);
+                    Color bottom = Palette.Mix(Color.FromArgb(17, 24, 42), p.ButtonB, 0.12f + hover * 0.1f);
+                    using (LinearGradientBrush fill = new LinearGradientBrush(drawRect, top, bottom, 90f))
+                        g.FillPath(fill, path);
+                    using (Pen border = new Pen(Palette.Alpha(Palette.Mix(p.ButtonA, Color.White, hover * 0.2f), (int)(135f + hover * 80f)), 1.2f))
+                        g.DrawPath(border, path);
+                    Draw.TextCenter(g, "官方启动器", Fonts.SmallButton, Palette.Mix(p.ButtonA, Color.White, 0.42f + hover * 0.3f), drawRect);
+                }
+                else
+                {
+                    using (LinearGradientBrush fill = new LinearGradientBrush(drawRect, Color.FromArgb(24, 32, 51), Color.FromArgb(17, 24, 41), 90f))
+                        g.FillPath(fill, path);
+                    using (Pen border = new Pen(Color.FromArgb(43, 55, 81), 1.1f))
+                        g.DrawPath(border, path);
+                    Draw.TextCenter(g, "官方启动器", Fonts.SmallButton, Color.FromArgb(104, 119, 146), drawRect);
+                }
+            }
+        }
+
+        private void DrawFooter(Graphics g)
+        {
+            using (SolidBrush dot = new SolidBrush(Color.FromArgb(156, Palette.Amber)))
+                g.FillEllipse(dot, 45f, 816f, 5f, 5f);
+            Draw.Text(g, "非官方本地管理工具  ·  不修改官方启动器文件", Fonts.Footer, Palette.Muted, 58f, 810f);
+            Draw.TextRight(g, "←  →  选择      Enter  启动      F5  刷新状态与账号", Fonts.Footer, Palette.Muted, 1116f, 810f);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            PointF p = DesignPoint(e.Location);
+            _hoverCard = _cnRect.Contains(p) ? 0 : (_glRect.Contains(p) ? 1 : -1);
+            _hoverClose = _closeRect.Contains(p);
+            _hoverMin = _minRect.Contains(p);
+            _hoverGacha = _gachaRect.Contains(p) && !_busy;
+            _hoverSettings = _settingsRect.Contains(p) && !_busy;
+            _hoverPredownload = _predownloadRect.Contains(p) && !_busy;
+            _hoverAccount = false;
+            _hoverAccountRefresh = _homeAccountRefreshRect.Contains(p) && !_accountBusy;
+            _hoverTier = -1;
+            Srv hoverTierRegion; string hoverTierName;
+            if (!_busy && _status != null && HitLaunchTier(p, out hoverTierRegion, out hoverTierName) && _status.For(hoverTierRegion) != null)
+                _hoverTier = IndexOf(hoverTierRegion) * 3 + Array.IndexOf(LaunchTierNames, hoverTierName);
+            Presentation presentation = BuildPresentation();
+            bool buttonUnder = _primaryRect.Contains(p) && presentation.Enabled;
+            bool launcherUnder = _launcherRect.Contains(p) && presentation.LauncherEnabled;
+            _hoverButton = buttonUnder;
+            _hoverLauncher = launcherUnder;
+            if (!buttonUnder && _pressButton) _pressButton = false;
+            if (!launcherUnder && _pressLauncher) _pressLauncher = false;
+            if (buttonUnder || launcherUnder || _hoverGacha || _hoverSettings || _hoverPredownload || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
+                Cursor = Cursors.Hand;
+            else if (p.Y < 104f)
+                Cursor = Cursors.SizeAll;
+            else
+                Cursor = Cursors.Default;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            _hoverCard = -1;
+            _hoverButton = false;
+            _pressButton = false;
+            _hoverLauncher = false;
+            _pressLauncher = false;
+            _hoverClose = false;
+            _hoverMin = false;
+            _hoverGacha = false;
+            _hoverSettings = false;
+            _hoverPredownload = false;
+            _hoverAccount = false;
+            _hoverAccountRefresh = false;
+            _hoverTier = -1;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Focus();
+            PointF p = DesignPoint(e.Location);
+            if (_closeRect.Contains(p)) { MinimizeToBackground(); return; }
+            if (_minRect.Contains(p)) { WindowState = FormWindowState.Minimized; return; }
+            if (_primaryRect.Contains(p))
+            {
+                if (BuildPresentation().Enabled) _pressButton = true;
+                return;
+            }
+            if (_launcherRect.Contains(p))
+            {
+                if (BuildPresentation().LauncherEnabled) _pressLauncher = true;
+                return;
+            }
+            if (_gachaRect.Contains(p)) { OpenGacha(); return; }
+            if (_settingsRect.Contains(p)) { OpenSettings(); return; }
+            if (_predownloadRect.Contains(p)) { OpenPredownload(); return; }
+            if (_homeAccountRefreshRect.Contains(p)) { StartHomeAccountRefresh(); return; }
+            if (p.Y < 104f)
+            {
+                NativeMethods.ReleaseCapture();
+                NativeMethods.SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            PointF p = DesignPoint(e.Location);
+            bool launchPressed = _pressButton;
+            bool launcherPressed = _pressLauncher;
+            _pressButton = false;
+            _pressLauncher = false;
+            if (launchPressed && _primaryRect.Contains(p))
+            {
+                TriggerPrimary();
+                return;
+            }
+            if (launcherPressed && _launcherRect.Contains(p))
+            {
+                TriggerLauncher();
+                return;
+            }
+            if (_busy) return;
+            Srv tierRegion; string tierName;
+            if (HitLaunchTier(p, out tierRegion, out tierName) && _status != null && _status.For(tierRegion) != null)
+            {
+                SelectLaunchTier(tierRegion, tierName);
+                return;
+            }
+            if (_cnRect.Contains(p)) SelectRegion(Srv.China);
+            else if (_glRect.Contains(p)) SelectRegion(Srv.Global);
+        }
+
+        private void SelectRegion(Srv region)
+        {
+            if (_selected == region) return;
+            _selected = region;
+            _autoFollowActive = false;
+            Invalidate();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.F5)
+            {
+                RefreshStatus(true);
+                StartHomeAccountRefresh();
+                e.Handled = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.Oemcomma)
+            {
+                OpenSettings();
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.A || e.KeyCode == Keys.Tab)
+            {
+                SelectRegion(Srv.China);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.D)
+            {
+                SelectRegion(Srv.Global);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
+            {
+                if (BuildPresentation().Enabled)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    TriggerPrimary();
+                }
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                WindowState = FormWindowState.Minimized;
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.G)
+            {
+                OpenGacha();
+                e.Handled = true;
+            }
+        }
+
+        private void OpenGacha()
+        {
+            if (_busy) return;
+            bool sendToBackground = false;
+            try
+            {
+                using (GachaForm form = new GachaForm())
+                {
+                    form.ShowDialog(this);
+                    sendToBackground = form.DockRequested;
+                }
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI gacha error: " + ex);
+                ShowInfo("无法打开抽卡档案", ex.Message, MessageBoxIcon.Warning);
+            }
+            if (sendToBackground) { MinimizeToBackground(); return; }
+            Invalidate();
+        }
+
+        internal Color BackgroundAccent
+        {
+            get { return AccentA(_selected); }
+        }
+
+        /// <summary>X sends the app to a compact dock at the bottom-right instead of terminating it.</summary>
+        private void MinimizeToBackground()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                if (_backgroundDock == null || _backgroundDock.IsDisposed) _backgroundDock = new BackgroundDock(this);
+                Hide();
+                _backgroundDock.ShowDock();
+                _manager.Log("WINDOW main and gacha minimized to bottom-right background dock");
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI background dock error: " + ex.Message);
+                Show();
+            }
+        }
+
+        internal void RestoreFromBackground()
+        {
+            if (IsDisposed) return;
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            BringToFront();
+            Activate();
+            Invalidate();
+            _manager.Log("WINDOW restored from bottom-right background dock");
+        }
+
+        internal void ExitFromBackground()
+        {
+            if (IsDisposed) return;
+            _manager.Log("EXIT requested from background dock menu");
+            Close();
+        }
+
+        private void OpenAccount()
+        {
+            if (_busy) return;
+            try
+            {
+                using (AccountForm form = new AccountForm())
+                    form.ShowDialog(this);
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI account error: " + ex);
+                ShowInfo("无法打开实时账号面板", ex.Message, MessageBoxIcon.Warning);
+            }
+            Invalidate();
+        }
+
+        private void OpenPredownload()
+        {
+            if (_busy) return;
+            try
+            {
+                using (PredownloadForm form = new PredownloadForm(_manager.Options, _selected, GetLaunchTier(_selected)))
+                    form.ShowDialog(this);
+                StartIntegrityCheck();
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI predownload error: " + ex);
+                ShowInfo("无法打开预下载", ex.Message, MessageBoxIcon.Warning);
+            }
+            Invalidate();
+        }
+
+        private void OpenSettings()
+        {
+            if (_busy) return;
+            try
+            {
+                using (SettingsForm form = new SettingsForm())
+                {
+                    if (form.ShowDialog(this) == DialogResult.OK)
+                    {
+                        _manager = new Manager(ManagerOptions.Defaults());
+                        LoadLaunchTierPreferences();
+                        _status = null;
+                        _selectionInitialized = false;
+                        RefreshStatus(true);
+                        _accountSnapshots.Clear();
+                        _accountSessions.Clear();
+                        _accountErrors.Clear();
+                        SeedHomeAccountCache();
+                        _accountLastAttemptUtc = DateTime.MinValue;
+                        StartHomeAccountRefresh();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI settings error: " + ex);
+                ShowInfo("无法打开路径设置", ex.Message, MessageBoxIcon.Warning);
+            }
+            Invalidate();
+        }
+
+        private void SetBusy(string text)
+        {
+            _busy = true;
+            _busyText = text;
+            _busyDetail = "";
+            _pressButton = false;
+            _pressLauncher = false;
+            Cursor = Cursors.WaitCursor;
+            Invalidate();
+            Application.DoEvents();
+        }
+
+        private void ClearBusy()
+        {
+            _busy = false;
+            _busyText = "";
+            _busyDetail = "";
+            Cursor = Cursors.Default;
+        }
+
+        private void TriggerPrimary()
+        {
+            if (_busy) return;
+            RefreshStatus(false);
+            Presentation p = BuildPresentation();
+            if (!p.Enabled)
+            {
+                if (_status != null && !_status.IsReady)
+                    ShowInfo("暂时不能整理", _status.Detail + "\n\n请先退出游戏与官方启动器后重试。", MessageBoxIcon.Information);
+                return;
+            }
+            if (_status == null) return;
+            if (!_status.IsReady)
+            {
+                RunMigration();
+                return;
+            }
+            if (p.KillMode)
+            {
+                ConfirmAndKillGame();
+                return;
+            }
+            Srv target = _selected;
+            string targetKey = Regions.Key(target);
+            if (_status.UpdaterRunning)
+            {
+                RefreshStatus(false);
+                return;
+            }
+
+            bool launched = false;
+            try
+            {
+                if (!String.Equals(_status.ActiveKey, targetKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    SetBusy("正在切换到" + Regions.DisplayName(target) + "…");
+                    ManagerStatus switched = _manager.SwitchTo(target);
+                    _status = switched;
+                    _selected = target;
+                    _autoFollowActive = false;
+                    RefreshStatus(true);
+                }
+                if (_status.GameRunning)
+                {
+                    ShowInfo("游戏正在运行", "检测到游戏已经启动，本次不会重复启动。", MessageBoxIcon.Information);
+                    return;
+                }
+                string launchTier = GetLaunchTier(target);
+                SetBusy("正在校验 " + launchTier.ToUpperInvariant() + " 资源完整性…");
+                if (!ConfirmTierIntegrity(target, launchTier)) return;
+                SetBusy("正在启动" + Regions.DisplayName(target) + "游戏…");
+                _manager.LaunchGameDirect(target, launchTier);
+                launched = true;
+            }
+            catch (SwitchException ex)
+            {
+                _manager.Log("UI ACTION blocked: " + ex.Message);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("操作未完成", ex.Message, MessageBoxIcon.Warning);
+                return;
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI ACTION error: " + ex);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("操作未完成", "发生了意外错误：" + ex.Message + "\n\n详细信息已写入管理日志。", MessageBoxIcon.Error);
+                return;
+            }
+            finally
+            {
+                if (_busy) ClearBusy();
+                RefreshStatus(false);
+            }
+            if (launched)
+            {
+                Thread.Sleep(500);
+                RefreshStatus(false);
+            }
+        }
+
+        private void ConfirmAndKillGame()
+        {
+            if (_busy || _status == null || !_status.GameRunning) return;
+            string name = _status.ActiveKey == null ? "游戏" : Regions.DisplayName(Regions.Parse(_status.ActiveKey));
+            DialogResult answer = MessageBox.Show(this,
+                "即将结束" + name + "游戏客户端及其辅助进程。\n\n" +
+                "· 未保存的游戏进度可能丢失\n" +
+                "· 只结束游戏进程树，不会关闭官方启动器、更新器或反作弊服务\n\n确认要强制关闭游戏吗？",
+                "关闭客户端 / 游戏", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes) return;
+            KillGameResult result = null;
+            SetBusy("正在关闭游戏客户端…");
+            try
+            {
+                result = _manager.TerminateGameProcesses(1400);
+            }
+            catch (SwitchException ex)
+            {
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("未关闭游戏", ex.Message, MessageBoxIcon.Information);
+                return;
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI KILL-GAME error: " + ex);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("关闭游戏时出错", ex.Message + "\n\n详细信息已写入管理日志。", MessageBoxIcon.Error);
+                return;
+            }
+            finally
+            {
+                if (_busy) ClearBusy();
+                RefreshStatus(false);
+            }
+            if (result == null) return;
+            if (result.GameClosed) return;
+            if (result.AccessDenied || result.RemainingMain.Count > 0)
+            {
+                string pending = result.RemainingMain.Count > 0 ? String.Join("、", result.RemainingMain.ToArray()) : "游戏主进程";
+                DialogResult elevate = MessageBox.Show(this,
+                    "普通权限未能结束受保护的游戏进程：" + pending + "。\n\n" +
+                    "是否请求管理员权限并强制结束？\nWindows 将显示权限确认窗口；取消授权则不会结束任何进程。",
+                    "需要管理员权限", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1);
+                if (elevate == DialogResult.Yes) RunElevatedGameKill();
+                return;
+            }
+            ShowInfo("未能关闭游戏", "未能结束游戏进程。" +
+                (result.Errors.Count > 0 ? "\n\n" + String.Join("\n", result.Errors.ToArray()) : "") +
+                "\n\n请打开任务管理器手动结束。", MessageBoxIcon.Warning);
+        }
+
+        private bool RunElevatedGameKill()
+        {
+            string resultFile = Path.Combine(Path.GetTempPath(), "wuwa-switch-kill-" + Guid.NewGuid().ToString("N") + ".txt");
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, "--kill-game-elevated \"" + resultFile + "\"");
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                psi.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
+                using (Process helper = Process.Start(psi))
+                {
+                    if (helper != null && !helper.WaitForExit(20000))
+                    {
+                        try { helper.Kill(); } catch { }
+                    }
+                }
+                string report = File.Exists(resultFile) ? File.ReadAllText(resultFile) : "管理员辅助进程未返回结果。";
+                try { if (File.Exists(resultFile)) File.Delete(resultFile); } catch { }
+                RefreshStatus(false);
+                if (_status != null && !_status.GameRunning)
+                {
+                    _manager.Log("KILL-GAME elevated completed; " + report);
+                    return true;
+                }
+                ShowInfo("仍需手动处理", "管理员权限辅助进程也未能关闭游戏。\n\n" + report, MessageBoxIcon.Warning);
+            }
+            catch (Win32Exception ex)
+            {
+                if (ex.NativeErrorCode == 1223)
+                    ShowInfo("已取消", "没有授予管理员权限，因此未结束受保护的游戏进程。", MessageBoxIcon.Information);
+                else
+                    ShowInfo("无法请求管理员权限", ex.Message, MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI elevated kill error: " + ex);
+                ShowInfo("关闭游戏时出错", ex.Message, MessageBoxIcon.Error);
+            }
+            return false;
+        }
+
+        private void TriggerLauncher()
+        {
+            if (_busy) return;
+            RefreshStatus(false);
+            Presentation p = BuildPresentation();
+            if (!p.LauncherEnabled || _status == null || !_status.IsReady) return;
+            if (_status.GameRunning || _status.UpdaterRunning || _status.LauncherRunning)
+            {
+                RefreshStatus(false);
+                return;
+            }
+            Srv target = _selected;
+            string targetKey = Regions.Key(target);
+            bool launched = false;
+            try
+            {
+                if (!String.Equals(_status.ActiveKey, targetKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    SetBusy("正在切换到" + Regions.DisplayName(target) + "…");
+                    ManagerStatus switched = _manager.SwitchTo(target);
+                    _status = switched;
+                    _selected = target;
+                    _autoFollowActive = false;
+                    RefreshStatus(true);
+                }
+                if (_status.GameRunning)
+                {
+                    ShowInfo("游戏正在运行", "检测到游戏已经启动，本次不会重复打开官方启动器。", MessageBoxIcon.Information);
+                    return;
+                }
+                SetBusy("正在打开" + Regions.DisplayName(target) + "官方启动器…");
+                _manager.LaunchOfficial(target);
+                launched = true;
+            }
+            catch (SwitchException ex)
+            {
+                _manager.Log("UI LAUNCHER blocked: " + ex.Message);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("操作未完成", ex.Message, MessageBoxIcon.Warning);
+                return;
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI LAUNCHER error: " + ex);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("操作未完成", "发生了意外错误：" + ex.Message + "\n\n详细信息已写入管理日志。", MessageBoxIcon.Error);
+                return;
+            }
+            finally
+            {
+                if (_busy) ClearBusy();
+                RefreshStatus(false);
+            }
+            if (launched)
+            {
+                Thread.Sleep(280);
+                RefreshStatus(false);
+            }
+        }
+
+        private void RunMigration()
+        {
+            RefreshStatus(false);
+            if (_status == null) return;
+            if (_status.GameRunning || _status.UpdaterRunning)
+            {
+                ShowInfo("请先退出游戏和更新程序", "首次整理需要独占移动两套游戏目录。请保存并退出游戏，等待官方更新完成后重试。", MessageBoxIcon.Information);
+                return;
+            }
+            if (_status.LauncherRunning)
+            {
+                ShowInfo("请先退出官方启动器", "检测到官方启动器仍在运行。请从任务栏或系统托盘完全退出后重试。\n\n为避免打断官方校验或更新，本工具不会自动关闭官方进程。", MessageBoxIcon.Information);
+                return;
+            }
+            Srv initial = _selected;
+            DialogResult answer = MessageBox.Show(this,
+                "首次整理会把国服、国际服的游戏数据分别移入统一管理区，并在两个官方启动器目录中建立可切换的目录入口。\n\n" +
+                "· 不会删除游戏文件，也不会改动官方启动器程序\n· 当前生效版本：" + Regions.DisplayName(initial) + "\n" +
+                "· 以后请从本工具启动版本，由对应官方启动器完成登录与更新\n\n确认现在整理吗？",
+                "首次整理目录", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes) return;
+            Srv detected = GuessInitialRegion();
+            initial = detected;
+            SetBusy("正在整理目录…");
+            try
+            {
+                ManagerStatus result = _manager.Migrate(initial);
+                _status = result;
+                _selected = initial;
+                _autoFollowActive = false;
+                ClearBusy();
+                RefreshStatus(true);
+                ShowInfo("目录整理完成", "现在由唯一的当前目录入口指向" + Regions.DisplayName(initial) + "。\n\n点击“启动" + Regions.DisplayName(initial) + "官方启动器”即可开始使用。以后切换版本前，请先退出正在运行的官方启动器；工具会重新指向所选版本，不会覆盖另一服的数据。", MessageBoxIcon.Information);
+            }
+            catch (SwitchException ex)
+            {
+                _manager.Log("UI migrate blocked: " + ex.Message);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("目录整理未完成", ex.Message, MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI migrate error: " + ex);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("目录整理未完成", "发生了意外错误：" + ex.Message + "\n\n请查阅管理日志。", MessageBoxIcon.Error);
+            }
+        }
+
+        private void ShowInfo(string title, string message, MessageBoxIcon icon)
+        {
+            if (!Visible) return;
+            MessageBox.Show(this, message, title, MessageBoxButtons.OK, icon);
+        }
+
+        public void SavePreview(string path, string selectedOverride)
+        {
+            _status = _manager.Inspect(true);
+            if (!String.IsNullOrEmpty(selectedOverride))
+            {
+                _selected = Regions.Parse(selectedOverride);
+                _autoFollowActive = false;
+                _selectionInitialized = true;
+            }
+            else if (_status.IsReady)
+            {
+                _selected = Regions.Parse(_status.ActiveKey);
+                _autoFollowActive = false;
+                _selectionInitialized = true;
+            }
+            for (int i = 0; i < 2; i++) _selectAnim[i] = IndexOf(_selected) == i ? 1f : 0f;
+            using (Bitmap bitmap = new Bitmap((int)BaseW, (int)BaseH, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics graphics = Graphics.FromImage(bitmap))
+                {
+                    graphics.Clear(Palette.BgBottom);
+                    RenderScene(graphics, 1.25);
+                }
+                bitmap.Save(path, ImageFormat.Png);
+            }
+        }
+    }
+
+    internal static class NativeMethods
+    {
+        [DllImport("user32.dll")]
+        public static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        public static void EnableDpiAwareness()
+        {
+            try { SetProcessDPIAware(); } catch { }
+        }
+
+    }
+
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            NativeMethods.EnableDpiAwareness();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length >= 2 && args[0] == "--kill-game-elevated")
+            {
+                Environment.ExitCode = RunElevatedKillHelper(args[1]);
+                return;
+            }
+            if (args.Length >= 2 && args[0] == "--preview")
+            {
+                try
+                {
+                    using (MainForm preview = new MainForm())
+                    {
+                        string selected = args.Length >= 3 ? args[2] : null;
+                        preview.SavePreview(args[1], selected);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    File.WriteAllText(args[1] + ".error.txt", ex.ToString());
+                    Environment.ExitCode = 1;
+                }
+                return;
+            }
+            if (args.Length >= 2 && args[0] == "--gacha-preview-empty")
+            {
+                try { GachaForm.PreviewEmpty(args[1]); }
+                catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
+                return;
+            }
+            if (args.Length >= 3 && args[0] == "--gacha-preview-mock")
+            {
+                try { GachaForm.PreviewMock(args[1], args[2]); }
+                catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
+                return;
+            }
+            if (args.Length >= 2 && args[0] == "--account-preview")
+            {
+                try
+                {
+                    string appId = args.Length >= 3 ? args[2] : "50004";
+                    bool live = args.Length < 4 || args[3] != "cached";
+                    bool fetched = args.Length < 5 || args[4] != "cached";
+                    AccountForm.Preview(args[1], appId, live, fetched);
+                }
+                catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
+                return;
+            }
+            if (args.Length >= 2 && args[0] == "--settings-preview")
+            {
+                try { SettingsForm.Preview(args[1]); }
+                catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
+                return;
+            }
+            try
+            {
+                Application.Run(new MainForm());
+            }
+            catch (Exception ex)
+            {
+                try { new Manager(ManagerOptions.Defaults()).Log("FATAL UI: " + ex); } catch { }
+                MessageBox.Show("双服切换台遇到无法恢复的错误：\n\n" + ex.Message, "鸣潮 · 双服切换台", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private static int RunElevatedKillHelper(string resultFile)
+        {
+            try
+            {
+                Manager manager = new Manager(ManagerOptions.Defaults());
+                KillGameResult result = manager.TerminateGameProcesses(0);
+                string report = "管理员权限结果：gameClosed=" + result.GameClosed + "; stopped=" + result.Stopped +
+                    "; remainingMain=" + String.Join(",", result.RemainingMain.ToArray()) +
+                    "; remainingHelpers=" + String.Join(",", result.RemainingHelpers.ToArray()) +
+                    "; errors=" + String.Join(" | ", result.Errors.ToArray());
+                File.WriteAllText(resultFile, report);
+                return result.GameClosed ? 0 : 2;
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(resultFile, "管理员权限辅助进程错误：" + ex.Message); } catch { }
+                return 1;
+            }
+        }
+    }
+}

@@ -1,0 +1,9 @@
+# 本机工作记录与临时文件
+.workbuddy/
+*.error.txt
+*.tmp
+*.log
+*.bak
+*.previous-*.exe
+Thumbs.db
+Desktop.ini
