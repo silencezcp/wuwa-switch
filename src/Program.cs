@@ -273,29 +273,23 @@ namespace WuWaSwitch
         private readonly List<Star> _stars = new List<Star>();
         private readonly RectangleF _cnRect = new RectangleF(44f, 294f, 524f, 386f);
         private readonly RectangleF _glRect = new RectangleF(592f, 294f, 524f, 386f);
-        private readonly RectangleF _predownloadRect = new RectangleF(760f, 702f, 100f, 74f);
-        private readonly RectangleF _primaryRect = new RectangleF(868f, 702f, 248f, 74f);
-        private const float ButtonLeftEdge = 760f;
-        private readonly RectangleF _launcherRect = new RectangleF(760f, 30f, 124f, 36f);
+        private readonly RectangleF _predownloadRect = new RectangleF(660f, 702f, 76f, 74f);
+        private readonly RectangleF _primaryRect = new RectangleF(876f, 702f, 240f, 74f);
+        private readonly RectangleF _launcherRect = new RectangleF(746f, 712f, 120f, 54f);
         private readonly RectangleF _gachaRect = new RectangleF(634f, 30f, 118f, 36f);
         private readonly RectangleF _accountRect = new RectangleF(624f, 30f, 124f, 36f);
         private readonly RectangleF _settingsRect = new RectangleF(530f, 30f, 96f, 36f);
         private readonly RectangleF _cleanupRect = new RectangleF(418f, 30f, 104f, 36f);
         private readonly RectangleF _closeRect = new RectangleF(1104f, 25f, 40f, 40f);
         private readonly RectangleF _minRect = new RectangleF(1060f, 25f, 40f, 40f);
-        private readonly RectangleF _statusRect = new RectangleF(44f, 702f, 692f, 74f);
+        private readonly RectangleF _statusRect = new RectangleF(44f, 702f, 606f, 74f);
         private readonly RectangleF _homeAccountRect = new RectangleF(44f, 100f, 1072f, 124f);
         private readonly RectangleF _homeAccountRefreshRect = new RectangleF(1048f, 138f, 46f, 46f);
 
-        /// <summary>When the predownload window closes, the primary button takes over the freed space.</summary>
+        /// <summary>The primary button keeps its slot; predownload and launcher sit to its left.</summary>
         private RectangleF PrimaryRect
         {
-            get
-            {
-                return _predownloadVisible ? _primaryRect :
-                    new RectangleF(ButtonLeftEdge, _primaryRect.Y,
-                        _primaryRect.Right - ButtonLeftEdge, _primaryRect.Height);
-            }
+            get { return _primaryRect; }
         }
 
         private sealed class Star
@@ -1421,6 +1415,7 @@ namespace WuWaSwitch
             DrawStatusPanel(g, p, now);
             DrawPrimaryButton(g, p, now);
             DrawPredownloadButton(g, p, now);
+            DrawLauncherButton(g);
             DrawFooter(g);
 
             using (GraphicsPath outline = Draw.RoundRect(0.8f, 0.8f, BaseW - 1.6f, BaseH - 1.6f, 25.5f))
@@ -1603,7 +1598,6 @@ namespace WuWaSwitch
             DrawCleanupButton(g);
             DrawSettingsButton(g);
             DrawGachaButton(g);
-            DrawLauncherButton(g);
 
             if (_status != null)
             {
@@ -1663,32 +1657,33 @@ namespace WuWaSwitch
             float hover = _launcherHoverAnim;
             bool running = _status != null && _status.LauncherRunning;
             Color accent = running ? Palette.Danger : Palette.Success;
+            float radius = r.Height / 2f;
             Color top = Palette.Mix(Color.FromArgb(24, 31, 51), running ? Color.FromArgb(70, 42, 50) : Color.FromArgb(36, 58, 50), 0.35f + hover * 0.45f);
             Color bottom = Palette.Mix(Color.FromArgb(16, 23, 40), running ? Color.FromArgb(48, 30, 38) : Color.FromArgb(24, 40, 36), 0.25f + hover * 0.4f);
-            using (GraphicsPath path = Draw.RoundRect(r, 18f))
+            using (GraphicsPath path = Draw.RoundRect(r, radius))
             using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bottom, 90f))
                 g.FillPath(fill, path);
-            Draw.StrokeRounded(g, r, 18f, Palette.Alpha(accent, (int)(92f + hover * 112f)), 1.05f);
-            float cx = r.X + 19f, cy = r.Y + r.Height / 2f + 1f;
+            Draw.StrokeRounded(g, r, radius, Palette.Alpha(accent, (int)(92f + hover * 112f)), 1.05f);
+            float cx = r.X + 23f, cy = r.Y + r.Height / 2f + 1f;
             Color glyph = Palette.Mix(accent, Color.White, hover * 0.35f);
-            using (Pen pen = new Pen(glyph, 1.5f))
+            using (SolidBrush brush = new SolidBrush(glyph))
             {
-                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
                 if (running)
                 {
                     // Square = stop / close.
-                    g.FillRectangle(new SolidBrush(glyph), cx - 5f, cy - 5f, 10f, 10f);
+                    g.FillRectangle(brush, cx - 5.5f, cy - 5.5f, 11f, 11f);
                 }
                 else
                 {
                     // Triangle = play / start.
-                    g.FillPolygon(new SolidBrush(glyph), new PointF[]
+                    g.FillPolygon(brush, new PointF[]
                     {
-                        new PointF(cx - 4.5f, cy - 6f), new PointF(cx - 4.5f, cy + 6f), new PointF(cx + 6f, cy)
+                        new PointF(cx - 5f, cy - 6.5f), new PointF(cx - 5f, cy + 6.5f), new PointF(cx + 6.5f, cy)
                     });
                 }
             }
-            Draw.Text(g, running ? "关闭启动器" : "启动启动器", Fonts.SmallButton, Palette.Mix(glyph, Palette.Text, hover * 0.5f), r.X + 34f, r.Y + 8.2f);
+            Draw.Text(g, running ? "关闭启动器" : "启动启动器", Fonts.SmallButton,
+                Palette.Mix(glyph, Palette.Text, hover * 0.5f), r.X + 42f, r.Y + 17.2f);
         }
 
         private void DrawCleanupButton(Graphics g)
@@ -2092,7 +2087,16 @@ namespace WuWaSwitch
 
             float textX = rect.X + 51f;
             Draw.Text(g, p.StatusTitle, Fonts.StatusTitle, Palette.Text, textX, rect.Y + 13f);
-            Draw.Text(g, p.StatusDetail, Fonts.StatusDetail, Palette.TextSoft, textX, rect.Y + 40f);
+            string detail = p.StatusDetail ?? "";
+            float maxDetailWidth = rect.Width - 51f - 14f;
+            if (g.MeasureString(detail, Fonts.StatusDetail, 4000, StringFormat.GenericTypographic).Width > maxDetailWidth)
+            {
+                while (detail.Length > 1 &&
+                    g.MeasureString(detail + "…", Fonts.StatusDetail, 4000, StringFormat.GenericTypographic).Width > maxDetailWidth)
+                    detail = detail.Substring(0, detail.Length - 1);
+                detail = detail.TrimEnd() + "…";
+            }
+            Draw.Text(g, detail, Fonts.StatusDetail, Palette.TextSoft, textX, rect.Y + 40f);
         }
 
         private void DrawPrimaryButton(Graphics g, Presentation p, double now)
@@ -2133,9 +2137,9 @@ namespace WuWaSwitch
                 }
             }
             string tier = _status != null ? GetLaunchTier(_selected) : "uhd";
-            string footHint = "直启 -krqlv=" + tier + "  ·  左侧↓为预下载（绿勾=已备齐）";
+            string footHint = "直启 -krqlv=" + tier + "  ·  左起：预下载 / 启动器（绿勾=已备齐）";
             Draw.TextCenter(g, footHint, Fonts.Footer, Palette.Muted,
-                new RectangleF(760f, rect.Bottom + 8f, 356f, 20f));
+                new RectangleF(660f, rect.Bottom + 8f, 456f, 20f));
         }
 
         private void DrawSmallButton(Graphics g, Presentation p, RectangleF rect, string text, float hover, float press, bool enabled)
