@@ -2906,7 +2906,24 @@ namespace WuWaSwitch
             if (_busy) return;
             try
             {
-                using (GameUpdateForm form = new GameUpdateForm(_manager.Options, _selected, GetLaunchTier(_selected)))
+                Action<bool, string> completed = delegate(bool success, string message)
+                {
+                    try
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke(new Action(delegate
+                        {
+                            if (IsDisposed) return;
+                            StartIntegrityCheck();
+                            StartUpdateCheck();
+                            ShowInfo(success ? "更新完成" : "更新未完成", message,
+                                success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                            Invalidate();
+                        }));
+                    }
+                    catch { }
+                };
+                using (GameUpdateForm form = new GameUpdateForm(_manager.Options, _selected, GetLaunchTier(_selected), completed))
                     form.ShowDialog(this);
                 StartIntegrityCheck();
                 StartUpdateCheck();
@@ -3117,6 +3134,16 @@ namespace WuWaSwitch
                 {
                     int percent = args.Length >= 3 ? int.Parse(args[2]) : 30;
                     PredownloadForm.Preview(args[1], percent);
+                }
+                catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
+                return;
+            }
+            if (args.Length >= 2 && args[0] == "--game-update-preview")
+            {
+                try
+                {
+                    int percent = args.Length >= 3 ? int.Parse(args[2]) : 2;
+                    GameUpdateForm.Preview(args[1], percent);
                 }
                 catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
                 return;

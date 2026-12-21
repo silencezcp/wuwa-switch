@@ -286,8 +286,11 @@ internal static class ResourcePackTests
 
             // Multi-connection downloader: large files fan out into Range segments that
             // cover the file exactly once, so parallel connections cannot corrupt output.
-            Assert(HttpResource.ParallelSegments(5L * 1024 * 1024) == 1, "small files stay on one connection");
-            Assert(HttpResource.ParallelSegments(100L * 1024 * 1024) == 6, "large files use up to six Range segments");
+            Assert(HttpResource.ParallelSegments(3L * 1024 * 1024) == 1, "small files stay on one connection");
+            Assert(HttpResource.ParallelSegments(100L * 1024 * 1024) == 8 &&
+                HttpResource.ParallelSegments(1024L * 1024 * 1024) == 8 &&
+                HttpResource.ParallelSegments(5L * 1024 * 1024) == 2,
+                "large files use up to eight Range segments while medium files split proportionally");
             Assert(ResourcePackPlanner.JoinUrl("https://cdn.example/root/resources", "3.8.0_4.0.0_group_24.krpdiff") ==
                 "https://cdn.example/root/resources/3.8.0_4.0.0_group_24.krpdiff" &&
                 ResourcePackPlanner.JoinUrl("https://cdn.example/root/zip/", "Client/Content/UHD/a.pak") ==
@@ -309,8 +312,8 @@ internal static class ResourcePackTests
                 "ETA uses remaining bytes divided by smoothed speed, and shows placeholders until speed is known");
             long splitSize = 100L * 1024 * 1024 + 17;
             long[] segStarts, segEnds;
-            HttpResource.SplitRange(splitSize, 6, out segStarts, out segEnds);
-            bool contiguous = segStarts.Length == 6 && segStarts[0] == 0 && segEnds[segEnds.Length - 1] == splitSize - 1;
+            HttpResource.SplitRange(splitSize, 8, out segStarts, out segEnds);
+            bool contiguous = segStarts.Length == 8 && segStarts[0] == 0 && segEnds[segEnds.Length - 1] == splitSize - 1;
             long covered = 0;
             for (int i = 0; i < segStarts.Length; i++)
             {

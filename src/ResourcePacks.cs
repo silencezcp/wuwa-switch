@@ -374,8 +374,8 @@ namespace WuWaSwitch
     {
         // Large files are split into several Range connections so the Akamai/Xbox CDN can
         // fill the whole local link instead of being limited by one TCP stream.
-        private const long ParallelThreshold = 12L * 1024 * 1024;
-        private const int MaxSegments = 6;
+        private const long ParallelThreshold = 4L * 1024 * 1024;
+        private const int MaxSegments = 8;
         private const long MinSegmentBytes = 2L * 1024 * 1024;
         private const int BufferSize = 524288;
         private const int SegmentAttempts = 3;
@@ -386,7 +386,7 @@ namespace WuWaSwitch
         {
             try
             {
-                ServicePointManager.DefaultConnectionLimit = 64;
+                ServicePointManager.DefaultConnectionLimit = 128;
                 ServicePointManager.Expect100Continue = false;
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             }
@@ -576,6 +576,7 @@ namespace WuWaSwitch
             byte[] buffer = new byte[1048576];
             using (FileStream output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1048576))
             {
+                output.SetLength(expectedSize);
                 for (int i = 0; i < count; i++)
                 {
                     using (FileStream input = new FileStream(PartPath(temp, i), FileMode.Open, FileAccess.Read, FileShare.Read, 1048576))
@@ -599,7 +600,7 @@ namespace WuWaSwitch
                 try
                 {
                     long from = start + local;
-                    HttpWebRequest request = Create(url);
+                    HttpWebRequest request = Create(url, false);
                     request.AddRange(from, end);
                     using (WebResponse response = request.GetResponse())
                     {
@@ -654,7 +655,7 @@ namespace WuWaSwitch
             {
                 try
                 {
-                    HttpWebRequest request = Create(url);
+                    HttpWebRequest request = Create(url, false);
                     if (existing > 0) request.AddRange(existing);
                     using (WebResponse response = request.GetResponse())
                     {
@@ -707,6 +708,14 @@ namespace WuWaSwitch
 
         private static HttpWebRequest Create(string url)
         {
+            return Create(url, true);
+        }
+
+        // Binary pack downloads opt out of automatic decompression: sending
+        // Accept-Encoding on multi-GB archives only adds overhead (and some CDNs then
+        // refuse or mis-handle Range on encoded responses). Manifests keep gzip.
+        private static HttpWebRequest Create(string url, bool decompress)
+        {
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; }
             catch { }
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
@@ -714,7 +723,8 @@ namespace WuWaSwitch
             request.Timeout = 30000;
             request.ReadWriteTimeout = 120000;
             request.KeepAlive = true;
-            request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            if (decompress)
+                request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             return request;
         }
     }
@@ -1057,7 +1067,7 @@ namespace WuWaSwitch
     {
         // Several files are downloaded at once; each large file additionally fans out into
         // Range segments (see HttpResource), so the CDN can fill the user's full bandwidth.
-        private const int MaxFileWorkers = 4;
+        private const int MaxFileWorkers = 8;
 
         private sealed class DownloadShared
         {
