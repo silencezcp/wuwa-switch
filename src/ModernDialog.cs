@@ -236,7 +236,7 @@ namespace WuWaSwitch
                     def = MessageBoxDefaultButton.Button2;
                     break;
                 case "warning":
-                    caption = "关闭客户端 / 游戏";
+                    caption = "关闭游戏";
                     text = "即将结束国服游戏客户端及其辅助进程。\n\n" +
                         "· 未保存的游戏进度可能丢失\n" +
                         "· 只结束游戏进程树，不会关闭官方启动器、更新器或反作弊服务\n\n确认要强制关闭游戏吗？";

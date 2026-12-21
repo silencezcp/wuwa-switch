@@ -213,6 +213,8 @@ namespace WuWaSwitch
         private float _predownloadHoverAnim;
         private float _predownloadPressAnim;
         private float _gachaHoverAnim;
+        private float _launcherHoverAnim;
+        private bool _hoverLauncher;
         private float _accountHoverAnim;
         private float _closeHoverAnim;
         private float _minHoverAnim;
@@ -274,10 +276,11 @@ namespace WuWaSwitch
         private readonly RectangleF _predownloadRect = new RectangleF(760f, 702f, 100f, 74f);
         private readonly RectangleF _primaryRect = new RectangleF(868f, 702f, 248f, 74f);
         private const float ButtonLeftEdge = 760f;
-        private readonly RectangleF _gachaRect = new RectangleF(760f, 30f, 124f, 36f);
+        private readonly RectangleF _launcherRect = new RectangleF(760f, 30f, 124f, 36f);
+        private readonly RectangleF _gachaRect = new RectangleF(634f, 30f, 118f, 36f);
         private readonly RectangleF _accountRect = new RectangleF(624f, 30f, 124f, 36f);
-        private readonly RectangleF _settingsRect = new RectangleF(656f, 30f, 92f, 36f);
-        private readonly RectangleF _cleanupRect = new RectangleF(534f, 30f, 110f, 36f);
+        private readonly RectangleF _settingsRect = new RectangleF(530f, 30f, 96f, 36f);
+        private readonly RectangleF _cleanupRect = new RectangleF(418f, 30f, 104f, 36f);
         private readonly RectangleF _closeRect = new RectangleF(1104f, 25f, 40f, 40f);
         private readonly RectangleF _minRect = new RectangleF(1060f, 25f, 40f, 40f);
         private readonly RectangleF _statusRect = new RectangleF(44f, 702f, 692f, 74f);
@@ -995,6 +998,7 @@ namespace WuWaSwitch
             _predownloadHoverAnim += ((_hoverPredownload && _predownloadVisible && !_busy ? 1f : 0f) - _predownloadHoverAnim) * Math.Min(1f, dt * 15f);
             _predownloadPressAnim += ((_pressPredownload ? 1f : 0f) - _predownloadPressAnim) * Math.Min(1f, dt * 24f);
             _gachaHoverAnim += ((_hoverGacha && !_busy ? 1f : 0f) - _gachaHoverAnim) * Math.Min(1f, dt * 15f);
+            _launcherHoverAnim += ((_hoverLauncher && !_busy ? 1f : 0f) - _launcherHoverAnim) * Math.Min(1f, dt * 15f);
             _accountHoverAnim += ((_hoverAccount && !_busy ? 1f : 0f) - _accountHoverAnim) * Math.Min(1f, dt * 15f);
             _accountRefreshHoverAnim += ((_hoverAccountRefresh ? 1f : 0f) - _accountRefreshHoverAnim) * Math.Min(1f, dt * 16f);
             _settingsHoverAnim += ((_hoverSettings && !_busy ? 1f : 0f) - _settingsHoverAnim) * Math.Min(1f, dt * 15f);
@@ -1006,6 +1010,7 @@ namespace WuWaSwitch
                 Math.Abs(_predownloadHoverAnim - (_hoverPredownload && _predownloadVisible && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_predownloadPressAnim - (_pressPredownload ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_gachaHoverAnim - (_hoverGacha && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_launcherHoverAnim - (_hoverLauncher && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_accountHoverAnim - (_hoverAccount && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_accountRefreshHoverAnim - (_hoverAccountRefresh ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_settingsHoverAnim - (_hoverSettings && !_busy ? 1f : 0f)) > 0.004f ||
@@ -1119,7 +1124,7 @@ namespace WuWaSwitch
                 p.KillMode = true;
                 // Predownload only writes launcherDownload caches; it is safe while the game runs.
                 p.PredownloadEnabled = true;
-                p.ButtonText = "关闭客户端 / 游戏";
+                p.ButtonText = "关闭游戏";
                 p.StatusTitle = activeName + "游戏正在运行";
                 p.StatusDetail = "可结束游戏及其子进程；不会关闭官方启动器。未保存的游戏进度可能丢失。";
                 p.Accent = Palette.Danger;
@@ -1598,6 +1603,7 @@ namespace WuWaSwitch
             DrawCleanupButton(g);
             DrawSettingsButton(g);
             DrawGachaButton(g);
+            DrawLauncherButton(g);
 
             if (_status != null)
             {
@@ -1649,6 +1655,40 @@ namespace WuWaSwitch
             using (SolidBrush b = new SolidBrush(Palette.Mix(Palette.CnB, Color.White, hover * 0.35f)))
                 g.FillPolygon(b, star);
             Draw.Text(g, "抽卡档案", Fonts.SmallButton, Palette.Mix(Palette.CnB, Palette.Text, hover * 0.55f), r.X + 35f, r.Y + 8.2f);
+        }
+
+        private void DrawLauncherButton(Graphics g)
+        {
+            RectangleF r = _launcherRect;
+            float hover = _launcherHoverAnim;
+            bool running = _status != null && _status.LauncherRunning;
+            Color accent = running ? Palette.Danger : Palette.Success;
+            Color top = Palette.Mix(Color.FromArgb(24, 31, 51), running ? Color.FromArgb(70, 42, 50) : Color.FromArgb(36, 58, 50), 0.35f + hover * 0.45f);
+            Color bottom = Palette.Mix(Color.FromArgb(16, 23, 40), running ? Color.FromArgb(48, 30, 38) : Color.FromArgb(24, 40, 36), 0.25f + hover * 0.4f);
+            using (GraphicsPath path = Draw.RoundRect(r, 18f))
+            using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bottom, 90f))
+                g.FillPath(fill, path);
+            Draw.StrokeRounded(g, r, 18f, Palette.Alpha(accent, (int)(92f + hover * 112f)), 1.05f);
+            float cx = r.X + 19f, cy = r.Y + r.Height / 2f + 1f;
+            Color glyph = Palette.Mix(accent, Color.White, hover * 0.35f);
+            using (Pen pen = new Pen(glyph, 1.5f))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                if (running)
+                {
+                    // Square = stop / close.
+                    g.FillRectangle(new SolidBrush(glyph), cx - 5f, cy - 5f, 10f, 10f);
+                }
+                else
+                {
+                    // Triangle = play / start.
+                    g.FillPolygon(new SolidBrush(glyph), new PointF[]
+                    {
+                        new PointF(cx - 4.5f, cy - 6f), new PointF(cx - 4.5f, cy + 6f), new PointF(cx + 6f, cy)
+                    });
+                }
+            }
+            Draw.Text(g, running ? "关闭启动器" : "启动启动器", Fonts.SmallButton, Palette.Mix(glyph, Palette.Text, hover * 0.5f), r.X + 34f, r.Y + 8.2f);
         }
 
         private void DrawCleanupButton(Graphics g)
@@ -2193,6 +2233,7 @@ namespace WuWaSwitch
             _hoverClose = _closeRect.Contains(p);
             _hoverMin = _minRect.Contains(p);
             _hoverGacha = _gachaRect.Contains(p) && !_busy;
+            _hoverLauncher = _launcherRect.Contains(p) && !_busy;
             _hoverSettings = _settingsRect.Contains(p) && !_busy;
             _hoverCleanup = _cleanupRect.Contains(p) && !_busy;
             _hoverAccount = false;
@@ -2208,7 +2249,7 @@ namespace WuWaSwitch
             _hoverPredownload = predownloadUnder;
             if (!buttonUnder && _pressButton) _pressButton = false;
             if (!predownloadUnder && _pressPredownload) _pressPredownload = false;
-            if (buttonUnder || predownloadUnder || _hoverGacha || _hoverSettings || _hoverCleanup || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
+            if (buttonUnder || predownloadUnder || _hoverGacha || _hoverLauncher || _hoverSettings || _hoverCleanup || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
                 Cursor = Cursors.Hand;
             else if (p.Y < 104f)
                 Cursor = Cursors.SizeAll;
@@ -2227,6 +2268,7 @@ namespace WuWaSwitch
             _hoverClose = false;
             _hoverMin = false;
             _hoverGacha = false;
+            _hoverLauncher = false;
             _hoverSettings = false;
             _hoverCleanup = false;
             _hoverAccount = false;
@@ -2253,6 +2295,7 @@ namespace WuWaSwitch
                 return;
             }
             if (_gachaRect.Contains(p)) { OpenGacha(); return; }
+            if (_launcherRect.Contains(p)) { ToggleLauncher(); return; }
             if (_settingsRect.Contains(p)) { OpenSettings(); return; }
             if (_cleanupRect.Contains(p)) { OpenCleanup(); return; }
             if (_homeAccountRefreshRect.Contains(p)) { StartHomeAccountRefresh(); return; }
@@ -2345,6 +2388,94 @@ namespace WuWaSwitch
             {
                 OpenGacha();
                 e.Handled = true;
+            }
+        }
+
+        /// <summary>
+        /// Toggle the official launcher: start it for the currently active region when
+        /// none is running, or close only launcher processes when one is running. The
+        /// game, updater, anti-cheat and unrelated processes are never touched.
+        /// </summary>
+        private void ToggleLauncher()
+        {
+            if (_busy) return;
+            RefreshStatus(false);
+            if (_status == null || !_status.IsReady)
+            {
+                ShowInfo("暂时不能操作启动器", _status == null ? "尚未读取到环境状态。" : _status.Detail, MessageBoxIcon.Information);
+                return;
+            }
+            if (_status.LauncherRunning)
+            {
+                string names = String.Join("、", _status.LauncherProcesses.ToArray());
+                DialogResult answer = ModernMessageBox.Show(this,
+                    "即将结束官方启动器进程（" + names + "）。\n\n" +
+                    "· 只结束启动器进程，不会关闭正在运行的游戏、更新器或反作弊服务\n" +
+                    "· 请先保存启动器内的操作，未保存内容可能丢失\n\n确认要关闭官方启动器吗？",
+                    "关闭启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (answer != DialogResult.Yes) return;
+                KillGameResult result = null;
+                SetBusy("正在关闭官方启动器…");
+                try
+                {
+                    result = _manager.TerminateLauncherProcesses(1200);
+                }
+                catch (SwitchException ex)
+                {
+                    ClearBusy();
+                    RefreshStatus(false);
+                    ShowInfo("未关闭启动器", ex.Message, MessageBoxIcon.Information);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    _manager.Log("UI KILL-LAUNCHER error: " + ex);
+                    ClearBusy();
+                    RefreshStatus(false);
+                    ShowInfo("关闭启动器时出错", ex.Message + "\n\n详细信息已写入管理日志。", MessageBoxIcon.Error);
+                    return;
+                }
+                finally
+                {
+                    if (_busy) ClearBusy();
+                    RefreshStatus(false);
+                }
+                if (result == null) return;
+                if (result.Stopped > 0 && result.RemainingMain.Count == 0)
+                    ShowInfo("已关闭启动器", "官方启动器已结束，共关闭 " + result.Stopped + " 个进程。", MessageBoxIcon.Information);
+                else
+                    ShowInfo("未能完全关闭", "部分启动器进程仍在运行：" +
+                        (result.RemainingMain.Count > 0 ? String.Join("、", result.RemainingMain.ToArray()) : "未知进程") +
+                        (result.AccessDenied ? "\n\n权限不足，请以管理员身份运行切换台后重试。" : ""), MessageBoxIcon.Warning);
+                return;
+            }
+
+            Srv active = Regions.Parse(_status.ActiveKey);
+            if (_status.UpdaterRunning)
+            {
+                ShowInfo("启动器正在更新", "官方更新程序正在运行，请等待更新完成后再启动启动器。", MessageBoxIcon.Information);
+                return;
+            }
+            SetBusy("正在启动" + Regions.DisplayName(active) + "官方启动器…");
+            try
+            {
+                _manager.LaunchOfficial(active);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("已启动启动器", "已启动" + Regions.DisplayName(active) + "官方启动器，请在其界面登录账号。", MessageBoxIcon.Information);
+            }
+            catch (SwitchException ex)
+            {
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("未能启动启动器", ex.Message, MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                _manager.Log("UI LAUNCH-OFFICIAL error: " + ex);
+                ClearBusy();
+                RefreshStatus(false);
+                ShowInfo("启动启动器时出错", ex.Message, MessageBoxIcon.Error);
             }
         }
 
@@ -2623,7 +2754,7 @@ namespace WuWaSwitch
                 "即将结束" + name + "游戏客户端及其辅助进程。\n\n" +
                 "· 未保存的游戏进度可能丢失\n" +
                 "· 只结束游戏进程树，不会关闭官方启动器、更新器或反作弊服务\n\n确认要强制关闭游戏吗？",
-                "关闭客户端 / 游戏", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                "关闭游戏", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (answer != DialogResult.Yes) return;
             KillGameResult result = null;
             SetBusy("正在关闭游戏客户端…");

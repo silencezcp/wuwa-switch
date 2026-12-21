@@ -1106,6 +1106,97 @@ namespace WuWaSwitch
             }
         }
 
+        /// <summary>
+        /// Ends only the official launcher processes (launcher_main, launcher,
+        /// KRInstallExternal). Never targets the game, updater, anti-cheat service
+        /// or unrelated user processes. Used by the "启动/关闭启动器" toggle.
+        /// </summary>
+        public KillGameResult TerminateLauncherProcesses(int graceMilliseconds)
+        {
+            using (ManagerLock managerLock = AcquireLock())
+            {
+                KillGameResult result = new KillGameResult();
+                List<Process> targets = new List<Process>();
+                foreach (Process process in Process.GetProcesses())
+                {
+                    bool keep = false;
+                    try { keep = LauncherNames.Contains(process.ProcessName); }
+                    catch { }
+                    if (keep) targets.Add(process);
+                    else process.Dispose();
+                }
+                if (targets.Count == 0)
+                    throw new SwitchException("当前没有检测到正在运行的官方启动器进程。");
+                Log("KILL-LAUNCHER requested; processes=" + String.Join(",", targets.Select(p => p.Id + ":" + SafeProcessName(p)).ToArray()));
+
+                foreach (Process p in targets)
+                {
+                    try
+                    {
+                        if (IsProcessAlive(p) && p.MainWindowHandle != IntPtr.Zero)
+                            p.CloseMainWindow();
+                    }
+                    catch { }
+                }
+                Stopwatch grace = Stopwatch.StartNew();
+                while (graceMilliseconds > 0 && grace.ElapsedMilliseconds < graceMilliseconds && AnyLauncherAlive(targets))
+                    Thread.Sleep(70);
+
+                foreach (Process p in targets)
+                {
+                    try
+                    {
+                        if (!IsProcessAlive(p)) continue;
+                        p.Kill();
+                        result.Stopped++;
+                    }
+                    catch (UnauthorizedAccessException) { result.AccessDenied = true; }
+                    catch (Win32Exception ex)
+                    {
+                        if (ex.NativeErrorCode == 5) result.AccessDenied = true;
+                        else result.Errors.Add(SafeProcessName(p) + ": " + ex.Message);
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (Exception ex) { result.Errors.Add(SafeProcessName(p) + ": " + ex.Message); }
+                }
+
+                Stopwatch wait = Stopwatch.StartNew();
+                while (wait.ElapsedMilliseconds < 4000)
+                {
+                    if (!AnyLauncherAlive(targets)) break;
+                    Thread.Sleep(80);
+                }
+                foreach (Process p in targets)
+                {
+                    try
+                    {
+                        if (!IsProcessAlive(p)) continue;
+                        string name = SafeProcessName(p) + " (" + p.Id + ")";
+                        result.RemainingMain.Add(name);
+                        result.AccessDenied = true;
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+                foreach (Process p in targets)
+                {
+                    try { if (IsProcessAlive(p)) p.Dispose(); } catch { }
+                }
+                Log("KILL-LAUNCHER result; stopped=" + result.Stopped + "; accessDenied=" + result.AccessDenied +
+                    "; remaining=" + String.Join(",", result.RemainingMain.ToArray()));
+                return result;
+            }
+        }
+
+        private static bool AnyLauncherAlive(List<Process> processes)
+        {
+            foreach (Process process in processes)
+            {
+                if (LauncherNames.Contains(SafeProcessName(process)) && IsProcessAlive(process)) return true;
+            }
+            return false;
+        }
+
         private static string SafeProcessName(Process process)
         {
             try { return process.ProcessName; } catch { return "?"; }

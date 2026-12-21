@@ -60,9 +60,10 @@ Start-Process -FilePath "$dir\Client-Win64-Shipping.exe" -ArgumentList '-krqlv=u
 3. 右下角有两个按钮：
    - **渐变色主按钮「启动…游戏 →」**：直接运行 `Client-Win64-Shipping.exe -krqlv=uhd`，不再经过官方启动器。
    - 如果所选版本不是当前版本，主按钮变为「切换并启动…游戏 →」：先切换活动入口，再直接运行所选客户端。
-   - **右侧深色「官方启动器」按钮**：需要登录、校验、修复或更新时使用。它同样会先确保所选版本生效，再打开对应的官方启动器。
-4. 启动后切换台保持打开（可能被游戏或官方启动器遮住，可从任务栏切回）。无论游戏是直接启动还是由官方启动器拉起，只要检测到 `Client-Win64-Shipping.exe`，主按钮就会变成红色的 **「关闭客户端 / 游戏」**。同一时间只运行一个版本，退出游戏前不会切换目录。
-5. **关闭游戏**：点击红色「关闭客户端 / 游戏」并确认。切换台先请求正常退出，短暂等待后结束仍存活的游戏进程；成功后主按钮自动恢复。若游戏以更高权限保护、普通权限无法结束，会询问是否通过 UAC 管理员权限重试（取消授权则不会结束进程）。
+   - **顶部「启动启动器 / 关闭启动器」按钮**（绿色播放 / 红色方块）：未运行时按当前生效区服打开官方启动器，用于登录、校验、修复或更新；启动器运行时按钮变红，点它只结束启动器进程，不会关闭游戏、更新器或反作弊服务。
+   - 需要登录、校验、修复或更新时，先从这里打开官方启动器，完成操作并退出后再直接启动游戏。
+4. 启动后切换台保持打开（可能被游戏或官方启动器遮住，可从任务栏切回）。无论游戏是直接启动还是由官方启动器拉起，只要检测到 `Client-Win64-Shipping.exe`，主按钮就会变成红色的 **「关闭游戏」**。同一时间只运行一个版本，退出游戏前不会切换目录。
+5. **关闭游戏**：点击红色「关闭游戏」并确认。切换台先请求正常退出，短暂等待后结束仍存活的游戏进程；成功后主按钮自动恢复。若游戏以更高权限保护、普通权限无法结束，会询问是否通过 UAC 管理员权限重试（取消授权则不会结束进程）。
 6. 要切换或更新：先关闭游戏；如果用官方启动器，也请完全退出它。关闭游戏功能只针对游戏进程树，不结束官方启动器、更新器、反作弊服务或无关进程。
 
 键盘：`←` / `→`（或 `Tab` / `A` / `D`）选择，`Enter` / `Space` 直接启动所选游戏，`F5` 刷新，`Esc` 最小化。
@@ -90,7 +91,7 @@ Start-Process -FilePath "$dir\Client-Win64-Shipping.exe" -ArgumentList '-krqlv=u
 
 截图：[新版国服就绪界面](preview/verified/06-直启新版-国服就绪.png)、[直启后显示红色关闭按钮](preview/verified/07-直启新版-检测到游戏运行.png)。
 
-### 「关闭客户端 / 游戏」：强制结束进程实测
+### 「关闭游戏」：强制结束进程实测
 
 点击后先显示确认框，提示“未保存的游戏进度可能丢失”；默认焦点在“否”。确认后只结束以下游戏会话进程：
 
@@ -102,8 +103,8 @@ Start-Process -FilePath "$dir\Client-Win64-Shipping.exe" -ArgumentList '-krqlv=u
 
 | 启动来源 | 界面状态 | 确认后的实际结果 |
 |---|---|---|
-| 新版直启国服 | 主按钮变红，文字「关闭客户端 / 游戏」 | 普通权限即成功；结束 `Client-Win64-Shipping.exe`，日志：`gameClosed=True; stopped=1; accessDenied=False; remainingMain=`；按钮恢复为「启动国服游戏」 |
-| 官方启动器「进入游戏」 | 不区分来源，同样显示红色「关闭客户端 / 游戏」 | 普通权限即成功；共结束游戏包装进程、`Client-Win64-Shipping.exe` 及 5 个 SDK/Web 辅助进程，日志：`gameClosed=True; stopped=4; accessDenied=False; remainingMain=`；`launcher_main` 与 `KRInstallExternal` 保留 |
+| 新版直启国服 | 主按钮变红，文字「关闭游戏」 | 普通权限即成功；结束 `Client-Win64-Shipping.exe`，日志：`gameClosed=True; stopped=1; accessDenied=False; remainingMain=`；按钮恢复为「启动国服游戏」 |
+| 官方启动器「进入游戏」 | 不区分来源，同样显示红色「关闭游戏」 | 普通权限即成功；共结束游戏包装进程、`Client-Win64-Shipping.exe` 及 5 个 SDK/Web 辅助进程，日志：`gameClosed=True; stopped=4; accessDenied=False; remainingMain=`；`launcher_main` 与 `KRInstallExternal` 保留 |
 
 注意：这是一个会强制结束进程的按钮，不是正常存档退出。游戏卡死或需要立即释放进程时使用；能正常退出时仍建议优先在游戏内退出。日志在 [manager.log](<E:/WuWa Switch/logs/manager.log>)。
 
