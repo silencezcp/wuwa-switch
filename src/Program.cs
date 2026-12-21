@@ -276,10 +276,13 @@ namespace WuWaSwitch
         private readonly RectangleF _predownloadRect = new RectangleF(660f, 702f, 76f, 74f);
         private readonly RectangleF _primaryRect = new RectangleF(876f, 702f, 240f, 74f);
         private readonly RectangleF _launcherRect = new RectangleF(746f, 712f, 120f, 54f);
-        private readonly RectangleF _gachaRect = new RectangleF(634f, 30f, 118f, 36f);
+        private const float HeaderRightEdge = 1044f;
+        private const float HeaderPillGap = 8f;
+        private const float HeaderButtonGap = 8f;
+        private RectangleF _gachaRect = new RectangleF(782f, 30f, 118f, 36f);
         private readonly RectangleF _accountRect = new RectangleF(624f, 30f, 124f, 36f);
-        private readonly RectangleF _settingsRect = new RectangleF(530f, 30f, 96f, 36f);
-        private readonly RectangleF _cleanupRect = new RectangleF(418f, 30f, 104f, 36f);
+        private RectangleF _settingsRect = new RectangleF(678f, 30f, 96f, 36f);
+        private RectangleF _cleanupRect = new RectangleF(566f, 30f, 104f, 36f);
         private readonly RectangleF _closeRect = new RectangleF(1104f, 25f, 40f, 40f);
         private readonly RectangleF _minRect = new RectangleF(1060f, 25f, 40f, 40f);
         private readonly RectangleF _statusRect = new RectangleF(44f, 702f, 606f, 74f);
@@ -1595,14 +1598,11 @@ namespace WuWaSwitch
             }
             Draw.Text(g, "鸣潮 · 双服切换台", Fonts.Brand, Palette.Text, 98f, 26f);
             Draw.Spaced(g, "WUTHERING WAVES   /   DUAL-SERVER DESK", Fonts.Micro, Palette.Muted, 100f, 64f, 1.03f);
-            DrawCleanupButton(g);
-            DrawSettingsButton(g);
-            DrawGachaButton(g);
-
+            float pillW = 0f;
+            string label = null;
+            Color accent = Palette.Amber;
             if (_status != null)
             {
-                string label;
-                Color accent;
                 if (_status.IsReady)
                 {
                     Srv active = Regions.Parse(_status.ActiveKey);
@@ -1614,9 +1614,20 @@ namespace WuWaSwitch
                     label = _status.Heading;
                     accent = Palette.Amber;
                 }
+                // Keep the pill width stable between 国服 / 国际服 so the four right-aligned items do not jitter.
                 float textWidth = g.MeasureString(label, Fonts.Locale, 500, StringFormat.GenericTypographic).Width;
-                float pillW = textWidth + 39f;
-                RectangleF pill = new RectangleF(1044f - pillW, 32f, pillW, 34f);
+                float stableWidth = g.MeasureString("当前生效  ·  国际服", Fonts.Locale, 500, StringFormat.GenericTypographic).Width;
+                pillW = Math.Max(textWidth, stableWidth) + 39f;
+            }
+
+            LayoutHeaderButtons(pillW);
+            DrawCleanupButton(g);
+            DrawSettingsButton(g);
+            DrawGachaButton(g);
+
+            if (_status != null)
+            {
+                RectangleF pill = new RectangleF(HeaderRightEdge - pillW, 32f, pillW, 34f);
                 float pulse = 0.78f + 0.22f * (float)Math.Sin(now * 2.6);
                 Draw.FillRounded(g, pill, 17f, Palette.Alpha(accent, _status.IsReady ? 23 : 20));
                 Draw.StrokeRounded(g, pill, 17f, Palette.Alpha(accent, _status.IsReady ? 85 : 72), 1.05f);
@@ -1627,6 +1638,17 @@ namespace WuWaSwitch
 
             DrawWindowButton(g, _closeRect, true, _closeHoverAnim);
             DrawWindowButton(g, _minRect, false, _minHoverAnim);
+        }
+
+        /// <summary>Right-aligns the four header items: 清理资源 / 设置 / 抽卡档案 / 当前生效, flush to the window-button margin.</summary>
+        private void LayoutHeaderButtons(float pillWidth)
+        {
+            float right = HeaderRightEdge;
+            if (pillWidth > 0f)
+                right -= pillWidth + HeaderPillGap;
+            _gachaRect.X = right - _gachaRect.Width;
+            _settingsRect.X = _gachaRect.X - HeaderButtonGap - _settingsRect.Width;
+            _cleanupRect.X = _settingsRect.X - HeaderButtonGap - _cleanupRect.Width;
         }
 
         private void DrawGachaButton(Graphics g)
