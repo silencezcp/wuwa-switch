@@ -254,6 +254,9 @@ namespace WuWaSwitch
         private readonly Dictionary<string, TierIntegrity> _integrity = new Dictionary<string, TierIntegrity>();
         private bool _integrityBusy;
         private DateTime _lastIntegrityUtc = DateTime.MinValue;
+        private DateTime _integrityVerifiedUtc = DateTime.MinValue;
+        private int _integrityGeneration;
+        private bool _integrityRestart;
         private const double IntegrityRefreshSeconds = 300.0;
         private string _updateHint = "";
         private bool _updateBadge;
@@ -518,9 +521,12 @@ namespace WuWaSwitch
 
         private void StartIntegrityCheck()
         {
-            if (_integrityBusy || IsDisposed || !IsHandleCreated) return;
+            if (IsDisposed || !IsHandleCreated) return;
+            if (_integrityBusy) { _integrityRestart = true; return; }
             _integrityBusy = true;
+            _integrityRestart = false;
             _lastIntegrityUtc = DateTime.UtcNow;
+            int generation = ++_integrityGeneration;
             Thread worker = new Thread(delegate()
             {
                 Dictionary<string, TierIntegrity> fresh = new Dictionary<string, TierIntegrity>();
@@ -537,21 +543,59 @@ namespace WuWaSwitch
                     }
                 }
                 catch (Exception ex) { error = ex.Message; }
-                try { BeginInvoke(new Action(delegate { OnIntegrityChecked(fresh, error); })); }
+                try { BeginInvoke(new Action(delegate { OnIntegrityChecked(generation, fresh, error); })); }
                 catch { }
             });
             worker.IsBackground = true;
             worker.Start();
         }
 
-        private void OnIntegrityChecked(Dictionary<string, TierIntegrity> fresh, string error)
+        // Local files may have changed (cleanup, download, update, settings), so any
+        // in-flight check from before the change must be discarded.
+        private void InvalidateIntegrity()
+        {
+            _integrityVerifiedUtc = DateTime.MinValue;
+            _integrityGeneration++;
+            if (_integrityBusy) _integrityRestart = true;
+        }
+
+        private void OnIntegrityChecked(int generation, Dictionary<string, TierIntegrity> fresh, string error)
         {
             _integrityBusy = false;
+            if (generation != _integrityGeneration)
+            {
+                if (_integrityRestart)
+                {
+                    _integrityRestart = false;
+                    StartIntegrityCheck();
+                }
+                return;
+            }
+            if (_integrityRestart)
+            {
+                _integrityRestart = false;
+                _integrityVerifiedUtc = DateTime.MinValue;
+                StartIntegrityCheck();
+                return;
+            }
             // Keep previous results when the official channel is unreachable: a previously
             // confirmed-incomplete tier must not silently become launchable offline.
             foreach (KeyValuePair<string, TierIntegrity> pair in fresh) _integrity[pair.Key] = pair.Value;
-            if (!String.IsNullOrEmpty(error)) _manager.Log("UI integrity check incomplete: " + error);
+            if (!String.IsNullOrEmpty(error))
+            {
+                _manager.Log("UI integrity check incomplete: " + error);
+                _integrityVerifiedUtc = DateTime.MinValue;
+            }
+            else if (fresh.Count > 0)
+            {
+                _integrityVerifiedUtc = DateTime.UtcNow;
+            }
             Invalidate();
+        }
+
+        private bool HasFreshIntegrity(Srv region, string tier)
+        {
+            return ResourceIntegrityChecker.IsFreshForLaunch(IntegrityFor(region, tier), _integrityVerifiedUtc, DateTime.UtcNow);
         }
 
         private TierIntegrity IntegrityFor(Srv region, string tier)
@@ -580,7 +624,10 @@ namespace WuWaSwitch
 
         private bool ConfirmTierIntegrity(Srv region, string tier)
         {
-            TierIntegrity report = VerifyTierForLaunch(region, tier) ?? IntegrityFor(region, tier);
+            TierIntegrity cached = IntegrityFor(region, tier);
+            TierIntegrity report = ResourceIntegrityChecker.IsFreshForLaunch(cached, _integrityVerifiedUtc, DateTime.UtcNow)
+                ? cached
+                : (VerifyTierForLaunch(region, tier) ?? cached);
             if (report != null && report.Checked && !report.Complete)
             {
                 ShowInfo("资源不完整，已拒绝启动游戏",
@@ -699,6 +746,7 @@ namespace WuWaSwitch
                 {
                     ClearBusy();
                     RefreshStatus(false);
+                    InvalidateIntegrity();
                     StartIntegrityCheck();
                     if (result.Failed == 0)
                     {
@@ -729,6 +777,8 @@ namespace WuWaSwitch
                     ClearBusy();
                     _manager.Log("UI TIER download error " + Regions.Key(region) + " " + tier + ": " + ex);
                     RefreshStatus(false);
+                    InvalidateIntegrity();
+                    StartIntegrityCheck();
                     ShowInfo(upper + " 资源下载未完成", ex.Message + "\n\n详细信息已写入管理日志。", MessageBoxIcon.Warning);
                 }));
             }
@@ -2467,6 +2517,8 @@ namespace WuWaSwitch
                     RefreshStatus(false);
                 }
                 if (result == null) return;
+                InvalidateIntegrity();
+                StartIntegrityCheck();
                 if (result.Stopped > 0 && result.RemainingMain.Count == 0)
                     ShowInfo("已关闭启动器", "官方启动器已结束，共关闭 " + result.Stopped + " 个进程。", MessageBoxIcon.Information);
                 else
@@ -2488,6 +2540,8 @@ namespace WuWaSwitch
                 _manager.LaunchOfficial(active);
                 ClearBusy();
                 RefreshStatus(false);
+                // The official launcher may verify/repair resources while it is open.
+                InvalidateIntegrity();
                 ShowInfo("已启动启动器", "已启动" + Regions.DisplayName(active) + "官方启动器，请在其界面登录账号。", MessageBoxIcon.Information);
             }
             catch (SwitchException ex)
@@ -2599,6 +2653,9 @@ namespace WuWaSwitch
                         _status = null;
                         _selectionInitialized = false;
                         RefreshStatus(true);
+                        _integrity.Clear();
+                        InvalidateIntegrity();
+                        StartIntegrityCheck();
                         _accountSnapshots.Clear();
                         _accountSessions.Clear();
                         _accountErrors.Clear();
@@ -2648,6 +2705,7 @@ namespace WuWaSwitch
                     if (form.RemovedKeys.Count > 0)
                     {
                         _integrity.Clear();
+                        InvalidateIntegrity();
                         RefreshStatus(false);
                         StartIntegrityCheck();
                         StartUpdateCheck();
@@ -2738,7 +2796,8 @@ namespace WuWaSwitch
                     return;
                 }
                 string launchTier = GetLaunchTier(target);
-                SetBusy("正在校验 " + launchTier.ToUpperInvariant() + " 资源完整性…");
+                if (!HasFreshIntegrity(target, launchTier))
+                    SetBusy("正在校验 " + launchTier.ToUpperInvariant() + " 资源完整性…");
                 if (!ConfirmTierIntegrity(target, launchTier)) return;
                 SetBusy("正在启动" + Regions.DisplayName(target) + "游戏…");
                 _manager.LaunchGameDirect(target, launchTier);
@@ -2885,6 +2944,7 @@ namespace WuWaSwitch
                 {
                     if (ReferenceEquals(_predownloadForm, form)) _predownloadForm = null;
                     try { form.Dispose(); } catch { }
+                    InvalidateIntegrity();
                     StartIntegrityCheck();
                     StartUpdateCheck();
                     Invalidate();
@@ -2914,6 +2974,7 @@ namespace WuWaSwitch
                         BeginInvoke(new Action(delegate
                         {
                             if (IsDisposed) return;
+                            InvalidateIntegrity();
                             StartIntegrityCheck();
                             StartUpdateCheck();
                             ShowInfo(success ? "更新完成" : "更新未完成", message,
@@ -2925,6 +2986,7 @@ namespace WuWaSwitch
                 };
                 using (GameUpdateForm form = new GameUpdateForm(_manager.Options, _selected, GetLaunchTier(_selected), completed))
                     form.ShowDialog(this);
+                InvalidateIntegrity();
                 StartIntegrityCheck();
                 StartUpdateCheck();
             }

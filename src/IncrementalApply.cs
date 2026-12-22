@@ -4,7 +4,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace WuWaSwitch
 {
@@ -172,6 +175,36 @@ namespace WuWaSwitch
         public string DonePath { get { return Path.Combine(CacheDir, "wuwa-switch-apply.json"); } }
         public string OutputDir(string dest) { return Path.Combine(StagingDir, "files", dest.Replace('/', Path.DirectorySeparatorChar)); }
 
+        /// <summary>Unique output files migrated into the game directory (full files win over patch outputs).</summary>
+        public List<ApplyFileEntry> MigrationTargets()
+        {
+            List<ApplyFileEntry> targets = new List<ApplyFileEntry>();
+            targets.AddRange(FullFiles);
+            HashSet<string> seen = new HashSet<string>(FullFiles.Select(x => x.Dest), StringComparer.OrdinalIgnoreCase);
+            foreach (ApplyGroup group in Groups)
+                foreach (ApplyFileEntry file in group.DstFiles)
+                    if (seen.Add(file.Dest)) targets.Add(file);
+            return targets;
+        }
+
+        /// <summary>Estimated bytes of local work (patch outputs + verification + migration).</summary>
+        public long ApplyWorkBytes()
+        {
+            long bytes = 0;
+            foreach (ApplyFileEntry file in MigrationTargets()) bytes += file.Size;
+            foreach (ApplyGroup group in Groups)
+            {
+                foreach (ApplyFileEntry src in group.SrcFiles) bytes += src.Size;
+                foreach (ApplyFileEntry dst in group.DstFiles) bytes += dst.Size;
+            }
+            return bytes;
+        }
+
+        public int ApplyStepCount()
+        {
+            return Groups.Count + MigrationTargets().Count;
+        }
+
         public string CachePath(ApplyFileEntry file)
         {
             return Path.Combine(CacheDir, file.Dest.Replace('/', Path.DirectorySeparatorChar));
@@ -239,6 +272,66 @@ namespace WuWaSwitch
                 result.Add(tier);
             }
             return result;
+        }
+
+        /// <summary>
+        /// Packs already applied (and whose downloaded cache was removed) by an interrupted
+        /// multi-pack update for this tier and target version. Lets a retry apply only the
+        /// remaining packs, since the finished pack's cache is already gone.
+        /// </summary>
+        public static HashSet<string> AppliedPacks(string clientDir, string tier, string version)
+        {
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string file = AppliedPacksPath(clientDir, tier);
+                if (!File.Exists(file)) return set;
+                IDictionary<string, object> root = JsonCodec.Object(JsonCodec.Parse(File.ReadAllText(file, Encoding.UTF8)), "已应用分包记录");
+                if (!String.Equals(JsonCodec.Str(root, "version"), version, StringComparison.OrdinalIgnoreCase)) return set;
+                object packs;
+                if (root.TryGetValue("packs", out packs))
+                {
+                    foreach (object item in packs as IEnumerable<object> ?? new object[0])
+                    {
+                        string pack = item as string;
+                        if (!String.IsNullOrEmpty(pack)) set.Add(pack);
+                    }
+                }
+            }
+            catch { set.Clear(); }
+            return set;
+        }
+
+        public static void RecordAppliedPack(string clientDir, string tier, string pack, string version)
+        {
+            string name = (pack ?? "").Trim().ToLowerInvariant();
+            if (String.IsNullOrEmpty(name)) return;
+            HashSet<string> packs = AppliedPacks(clientDir, tier, version);
+            packs.Add(name);
+            Dictionary<string, object> root = new Dictionary<string, object>();
+            root["version"] = version ?? "";
+            root["packs"] = packs.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+            string file = AppliedPacksPath(clientDir, tier);
+            string temp = file + ".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            File.WriteAllText(temp, JsonCodec.Stringify(root), new UTF8Encoding(false));
+            File.Copy(temp, file, true);
+            File.Delete(temp);
+        }
+
+        public static void ClearAppliedPacks(string clientDir, string tier)
+        {
+            try
+            {
+                string file = AppliedPacksPath(clientDir, tier);
+                if (File.Exists(file)) File.Delete(file);
+            }
+            catch { }
+        }
+
+        private static string AppliedPacksPath(string clientDir, string tier)
+        {
+            return Path.Combine(clientDir, "wuwa-switch-applied-" + ResourcePackPlanner.NormalizeTier(tier) + ".json");
         }
 
         /// <summary>
@@ -527,6 +620,15 @@ namespace WuWaSwitch
         public List<string> Errors = new List<string>();
     }
 
+    /// <summary>Result of removing the downloaded predownload cache after a successful apply.</summary>
+    public sealed class CacheCleanupResult
+    {
+        public int DeletedFiles;
+        public long FreedBytes;
+        public int FailedFiles;
+        public List<string> Errors = new List<string>();
+    }
+
     /// <summary>
     /// Applies a downloaded predownload pack to the live game folder. Every output is
     /// verified against the official size/MD5 before it replaces a game file; group
@@ -562,6 +664,27 @@ namespace WuWaSwitch
 
         public static ApplyPackResult Apply(ApplyPackPlan plan, bool dryRun, Action<string> log)
         {
+            return Apply(plan, dryRun, log, null);
+        }
+
+        /// <summary>
+        /// Applies the pack. progress(doneWork, totalWork, doneSteps, totalSteps) reports
+        /// aggregate work (migration copies are reported while streaming).
+        /// </summary>
+        public static ApplyPackResult Apply(ApplyPackPlan plan, bool dryRun, Action<string> log,
+            Action<long, long, int, int> progress)
+        {
+            return Apply(plan, dryRun, log, progress, true);
+        }
+
+        /// <summary>
+        /// Applies the pack. When registerVersion is false the bundle version is left
+        /// untouched so a multi-pack update can register the new version only after every
+        /// pack has been applied (a partial update must not look like a finished one).
+        /// </summary>
+        public static ApplyPackResult Apply(ApplyPackPlan plan, bool dryRun, Action<string> log,
+            Action<long, long, int, int> progress, bool registerVersion)
+        {
             ApplyPackResult result = new ApplyPackResult();
             if (dryRun)
             {
@@ -582,20 +705,78 @@ namespace WuWaSwitch
             HashSet<string> doneDests = StringSet(state, "completedDests");
             Directory.CreateDirectory(Path.Combine(plan.StagingDir, "files"));
 
+            List<ApplyFileEntry> targets = plan.MigrationTargets();
+            long totalWork = plan.ApplyWorkBytes();
+            int totalSteps = plan.Groups.Count + targets.Count;
+            long doneWork = 0;
+            int doneSteps = 0;
+            foreach (ApplyGroup group in plan.Groups)
+            {
+                if (!doneGroups.Contains(group.Diff)) continue;
+                doneWork += GroupWorkBytes(group);
+                doneSteps++;
+            }
+            foreach (ApplyFileEntry file in targets)
+            {
+                if (!doneDests.Contains(file.Dest)) continue;
+                doneWork += file.Size;
+                doneSteps++;
+            }
+            if (doneWork > totalWork) doneWork = totalWork;
+            if (doneSteps > totalSteps) doneSteps = totalSteps;
+
+            Action<long, int> emit = delegate(long work, int steps)
+            {
+                if (progress == null) return;
+                long w = Math.Min(totalWork, Math.Max(0L, work));
+                int s = Math.Min(totalSteps, Math.Max(0, steps));
+                try { progress(w, totalWork, s, totalSteps); } catch { }
+            };
+            emit(doneWork, doneSteps);
+
             foreach (ApplyGroup group in plan.Groups)
             {
                 if (doneGroups.Contains(group.Diff)) continue;
                 if (log != null) log("  应用差分组 " + group.Diff + "（" + group.DstFiles.Count + " 个输出）");
+                long groupBase = doneWork;
+                long groupWork = GroupWorkBytes(group);
+                Action<long> groupPartial = null;
+                if (progress != null)
+                    groupPartial = delegate(long value)
+                    {
+                        emit(groupBase + Math.Min(groupWork, Math.Max(0L, value)), doneSteps);
+                    };
                 bool patched = false;
                 if (!String.IsNullOrEmpty(plan.HpatchzPath) && File.Exists(plan.HpatchzPath))
-                    patched = TryPatchGroup(plan, group, log);
+                    patched = TryPatchGroup(plan, group, log, groupPartial);
                 if (!patched)
                 {
+                    long srcBytes = 0, dstBytes = 0;
+                    foreach (ApplyFileEntry src in group.SrcFiles) srcBytes += src.Size;
+                    foreach (ApplyFileEntry dst in group.DstFiles) dstBytes += dst.Size;
+                    long handled = 0;
                     foreach (ApplyFileEntry file in group.DstFiles)
                     {
                         string output = plan.OutputDir(file.Dest);
-                        if (FileMatches(output, file)) continue;
-                        if (DownloadFull(plan, file, output, log)) result.FallbackFiles++;
+                        if (FileMatches(output, file))
+                        {
+                            handled += file.Size;
+                            if (groupPartial != null) groupPartial(srcBytes + Math.Min(dstBytes, handled));
+                            continue;
+                        }
+                        long fileBase = handled;
+                        Action<long, long> fallbackProgress = null;
+                        if (groupPartial != null)
+                            fallbackProgress = delegate(long doneBytes, long fileTotal)
+                            {
+                                groupPartial(srcBytes + Math.Min(dstBytes, fileBase + doneBytes));
+                            };
+                        if (DownloadFull(plan, file, output, log, fallbackProgress))
+                        {
+                            result.FallbackFiles++;
+                            handled += file.Size;
+                            if (groupPartial != null) groupPartial(srcBytes + Math.Min(dstBytes, handled));
+                        }
                         else { result.Failed++; result.Errors.Add(file.Dest + "：完整文件下载失败"); }
                     }
                 }
@@ -606,34 +787,56 @@ namespace WuWaSwitch
                 if (!groupOk) { result.Failed++; SaveState(plan, doneGroups, doneDests); return result; }
                 doneGroups.Add(group.Diff);
                 SaveState(plan, doneGroups, doneDests);
+                doneWork = Math.Min(totalWork, groupBase + groupWork);
+                doneSteps++;
+                emit(doneWork, doneSteps);
             }
 
             // Stage -> game folder. Full files stay in the predownload cache (a second
             // copy is not needed); patch outputs come from the staging directory.
-            List<ApplyFileEntry> targets = new List<ApplyFileEntry>();
-            targets.AddRange(plan.FullFiles);
-            HashSet<string> seen = new HashSet<string>(plan.FullFiles.Select(x => x.Dest), StringComparer.OrdinalIgnoreCase);
+            HashSet<string> groupOutputDests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (ApplyGroup group in plan.Groups)
                 foreach (ApplyFileEntry file in group.DstFiles)
-                    if (seen.Add(file.Dest)) targets.Add(file);
+                    groupOutputDests.Add(file.Dest);
 
+            int pendingStateSaves = 0;
+            DateTime lastStateSaveUtc = DateTime.MinValue;
             foreach (ApplyFileEntry file in targets)
             {
                 if (doneDests.Contains(file.Dest)) continue;
                 string staged = plan.OutputDir(file.Dest);
-                string source = FileMatches(staged, file) ? staged : plan.CachePath(file);
-                if (!FileMatches(source, file))
+                string source = groupOutputDests.Contains(file.Dest) ? staged : plan.CachePath(file);
+                if (!File.Exists(source))
                 {
                     result.Failed++;
                     result.Errors.Add(file.Dest + "：迁移前校验失败");
                     continue;
                 }
+                long targetBase = doneWork;
+                Action<long> copyProgress = null;
+                if (progress != null)
+                    copyProgress = delegate(long copied)
+                    {
+                        emit(targetBase + Math.Min(file.Size, Math.Max(0L, copied)), doneSteps);
+                    };
                 try
                 {
-                    CommitFile(plan, source, file);
+                    // Copy + MD5 in one pass; the temp file is verified before it replaces the game file.
+                    CommitFile(plan, source, file, copyProgress);
                     result.Migrated++;
                     doneDests.Add(file.Dest);
-                    SaveState(plan, doneGroups, doneDests);
+                    doneWork = Math.Min(totalWork, targetBase + file.Size);
+                    doneSteps++;
+                    emit(doneWork, doneSteps);
+                    pendingStateSaves++;
+                    DateTime saveNow = DateTime.UtcNow;
+                    if (pendingStateSaves >= 20 ||
+                        (lastStateSaveUtc != DateTime.MinValue && (saveNow - lastStateSaveUtc).TotalSeconds >= 2.0))
+                    {
+                        SaveState(plan, doneGroups, doneDests);
+                        pendingStateSaves = 0;
+                        lastStateSaveUtc = saveNow;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -641,7 +844,8 @@ namespace WuWaSwitch
                     result.Errors.Add(file.Dest + "：" + ex.Message);
                 }
             }
-            if (result.Failed > 0) { SaveState(plan, doneGroups, doneDests); return result; }
+            SaveState(plan, doneGroups, doneDests);
+            if (result.Failed > 0) return result;
 
             foreach (string dest in plan.Manifest.DeleteFiles)
             {
@@ -652,8 +856,11 @@ namespace WuWaSwitch
                 }
                 catch (Exception ex) { result.Errors.Add("删除 " + dest + "：" + ex.Message); }
             }
-            try { RegisterVersion(plan); }
-            catch (Exception ex) { result.Errors.Add("登记版本失败：" + ex.Message); result.Failed++; }
+            if (registerVersion)
+            {
+                try { RegisterVersion(plan); }
+                catch (Exception ex) { result.Errors.Add("登记版本失败：" + ex.Message); result.Failed++; }
+            }
             try
             {
                 Dictionary<string, object> done = new Dictionary<string, object>();
@@ -670,10 +877,167 @@ namespace WuWaSwitch
             return result;
         }
 
-        private static bool TryPatchGroup(ApplyPackPlan plan, ApplyGroup group, Action<string> log)
+        /// <summary>
+        /// Removes the predownload cache directory consumed by a finished update: downloaded
+        /// .krpdiff/full files, manifests, state markers and the staged patch outputs. Only
+        /// called after every pack applied successfully; partial updates keep the cache so a
+        /// retry can resume. Refuses to touch the game directory or any unmarked folder.
+        /// </summary>
+        public static CacheCleanupResult CleanupDownloadedCache(ApplyPackPlan plan, Action<string> log)
+        {
+            CacheCleanupResult result = new CacheCleanupResult();
+            if (plan == null) return result;
+            try
+            {
+                if (String.IsNullOrEmpty(plan.ClientDir) || String.IsNullOrEmpty(plan.CacheDir)) return result;
+                string clientDir = Path.GetFullPath(plan.ClientDir)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string cacheDir = Path.GetFullPath(plan.CacheDir)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string volumeRoot = Path.GetPathRoot(cacheDir);
+                if (String.IsNullOrEmpty(cacheDir) || String.Equals(cacheDir, volumeRoot, StringComparison.OrdinalIgnoreCase))
+                    return result;
+                // Never allow a malformed plan to delete the game directory or one of its parents.
+                if (String.Equals(cacheDir, clientDir, StringComparison.OrdinalIgnoreCase) ||
+                    clientDir.StartsWith(cacheDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    return result;
+                if (!Directory.Exists(cacheDir)) return result;
+                // Only directories that look like a pack cache (official gameResources.json or
+                // one of our own plan/apply markers) are eligible; arbitrary folders are skipped.
+                bool looksLikeCache =
+                    File.Exists(Path.Combine(cacheDir, "gameResources.json")) ||
+                    File.Exists(Path.Combine(cacheDir, "wuwa-switch-plan.json")) ||
+                    File.Exists(Path.Combine(cacheDir, "wuwa-switch-complete.json")) ||
+                    File.Exists(Path.Combine(cacheDir, "wuwa-switch-apply-state.json")) ||
+                    File.Exists(Path.Combine(cacheDir, "wuwa-switch-apply.json"));
+                if (!looksLikeCache) return result;
+
+                if (log != null) log("  清理已下载的缓存：" + cacheDir);
+                DeleteTree(cacheDir, result);
+                try
+                {
+                    if (Directory.Exists(cacheDir) && Directory.GetFileSystemEntries(cacheDir).Length == 0)
+                        Directory.Delete(cacheDir, false);
+                }
+                catch { }
+                // Drop the now-empty <pack> folder, but keep the launcherDownload root itself.
+                try
+                {
+                    string packDir = Path.GetDirectoryName(cacheDir);
+                    if (!String.IsNullOrEmpty(packDir) && Directory.Exists(packDir) &&
+                        Directory.GetFileSystemEntries(packDir).Length == 0)
+                        Directory.Delete(packDir, false);
+                }
+                catch { }
+                return result;
+            }
+            catch (Exception ex)
+            {
+                result.FailedFiles++;
+                result.Errors.Add(ex.Message);
+                return result;
+            }
+        }
+
+        private static void DeleteTree(string dir, CacheCleanupResult result)
+        {
+            string[] files;
+            try { files = Directory.GetFiles(dir); }
+            catch (Exception ex)
+            {
+                result.FailedFiles++;
+                result.Errors.Add(dir + "：" + ex.Message);
+                return;
+            }
+            foreach (string file in files)
+            {
+                try
+                {
+                    long size = 0;
+                    try { size = new FileInfo(file).Length; } catch { }
+                    FileAttributes attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                    File.Delete(file);
+                    result.DeletedFiles++;
+                    result.FreedBytes += size;
+                }
+                catch (Exception ex)
+                {
+                    result.FailedFiles++;
+                    result.Errors.Add(file + "：" + ex.Message);
+                }
+            }
+            string[] dirs;
+            try { dirs = Directory.GetDirectories(dir); }
+            catch (Exception ex)
+            {
+                result.FailedFiles++;
+                result.Errors.Add(dir + "：" + ex.Message);
+                return;
+            }
+            foreach (string sub in dirs)
+            {
+                try
+                {
+                    FileAttributes attributes = File.GetAttributes(sub);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        // Remove only the link itself, never recurse into its target.
+                        Directory.Delete(sub, false);
+                        continue;
+                    }
+                    DeleteTree(sub, result);
+                    if (Directory.Exists(sub) && Directory.GetFileSystemEntries(sub).Length == 0)
+                        Directory.Delete(sub, false);
+                }
+                catch (Exception ex)
+                {
+                    result.FailedFiles++;
+                    result.Errors.Add(sub + "：" + ex.Message);
+                }
+            }
+        }
+
+        private static long GroupWorkBytes(ApplyGroup group)
+        {
+            long bytes = 0;
+            foreach (ApplyFileEntry src in group.SrcFiles) bytes += src.Size;
+            foreach (ApplyFileEntry dst in group.DstFiles) bytes += dst.Size;
+            return bytes;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CreateHardLink(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+        private static void LinkOrCopy(string source, string dest)
+        {
+            if (File.Exists(dest)) File.Delete(dest);
+            try
+            {
+                if (CreateHardLink(dest, source, IntPtr.Zero)) return;
+            }
+            catch { }
+            File.Copy(source, dest, true);
+        }
+
+        private static bool TryPatchGroup(ApplyPackPlan plan, ApplyGroup group, Action<string> log, Action<long> progress)
         {
             string oldDir = Path.Combine(plan.StagingDir, "olddir");
             string outDir = Path.Combine(plan.StagingDir, "outdir");
+            long srcBytes = 0, dstBytes = 0;
+            foreach (ApplyFileEntry src in group.SrcFiles) srcBytes += src.Size;
+            foreach (ApplyFileEntry dst in group.DstFiles) dstBytes += dst.Size;
+            long groupWork = srcBytes + dstBytes;
+            Action<long> reportProduced = null;
+            if (progress != null)
+                reportProduced = delegate(long produced)
+                {
+                    long value = srcBytes + Math.Min(dstBytes, Math.Max(0L, produced));
+                    progress(Math.Min(groupWork, value));
+                };
+            int monitorStop = 0;
+            Thread monitor = null;
             try
             {
                 if (Directory.Exists(oldDir)) Directory.Delete(oldDir, true);
@@ -683,17 +1047,42 @@ namespace WuWaSwitch
                 foreach (ApplyFileEntry src in group.SrcFiles)
                 {
                     string live = plan.GamePath(src.Dest);
-                    if (!FileMatches(live, src))
+                    if (!File.Exists(live) || new FileInfo(live).Length != src.Size)
                     {
-                        if (log != null) log("    源文件或 MD5 不符，跳过差分：" + src.Dest);
+                        if (log != null) log("    源文件缺失或大小不符，跳过差分：" + src.Dest);
                         return false;
                     }
                     string copy = Path.Combine(oldDir, src.Dest.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(copy));
-                    File.Copy(live, copy, true);
+                    // hpatchz only reads the inputs, so a hard link avoids copying multi-GB paks.
+                    LinkOrCopy(live, copy);
                 }
+                if (reportProduced != null) reportProduced(0);
                 string diffPath = plan.CachePath(new ApplyFileEntry { Dest = group.Diff });
                 if (!File.Exists(diffPath)) return false;
+                if (progress != null)
+                {
+                    monitor = new Thread(delegate()
+                    {
+                        while (Interlocked.CompareExchange(ref monitorStop, 0, 0) == 0)
+                        {
+                            long produced = 0;
+                            try
+                            {
+                                if (Directory.Exists(outDir))
+                                    foreach (string file in Directory.GetFiles(outDir, "*", SearchOption.AllDirectories))
+                                    {
+                                        try { produced += new FileInfo(file).Length; } catch { }
+                                    }
+                            }
+                            catch { }
+                            reportProduced(produced);
+                            Thread.Sleep(260);
+                        }
+                    });
+                    monitor.IsBackground = true;
+                    monitor.Start();
+                }
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = plan.HpatchzPath;
                 psi.Arguments = "-f \"" + oldDir.TrimEnd(Path.DirectorySeparatorChar) + "/\" \"" + diffPath + "\" \"" +
@@ -713,6 +1102,8 @@ namespace WuWaSwitch
                         return false;
                     }
                 }
+                Interlocked.Exchange(ref monitorStop, 1);
+                if (monitor != null) { try { monitor.Join(900); } catch { } monitor = null; }
                 foreach (ApplyFileEntry file in group.DstFiles)
                 {
                     string produced = Path.Combine(outDir, file.Dest.Replace('/', Path.DirectorySeparatorChar));
@@ -722,6 +1113,7 @@ namespace WuWaSwitch
                     if (File.Exists(staged)) File.Delete(staged);
                     File.Move(produced, staged);
                 }
+                if (progress != null) progress(groupWork);
                 return true;
             }
             catch (Exception ex)
@@ -731,18 +1123,21 @@ namespace WuWaSwitch
             }
             finally
             {
+                Interlocked.Exchange(ref monitorStop, 1);
+                if (monitor != null) { try { monitor.Join(900); } catch { } }
                 try { if (Directory.Exists(oldDir)) Directory.Delete(oldDir, true); } catch { }
                 try { if (Directory.Exists(outDir)) Directory.Delete(outDir, true); } catch { }
             }
         }
 
-        private static bool DownloadFull(ApplyPackPlan plan, ApplyFileEntry file, string output, Action<string> log)
+        private static bool DownloadFull(ApplyPackPlan plan, ApplyFileEntry file, string output, Action<string> log,
+            Action<long, long> progress)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(output));
                 if (log != null) log("    回退下载完整文件 " + file.Dest);
-                HttpResource.DownloadFile(plan.ResourceUrl(file), output, file.Size, file.Md5, null);
+                HttpResource.DownloadFile(plan.ResourceUrl(file), output, file.Size, file.Md5, progress);
                 return FileMatches(output, file);
             }
             catch (Exception ex)
@@ -753,20 +1148,65 @@ namespace WuWaSwitch
             }
         }
 
-        private static void CommitFile(ApplyPackPlan plan, string source, ApplyFileEntry file)
+        private static void CommitFile(ApplyPackPlan plan, string source, ApplyFileEntry file, Action<long> progress)
         {
             string target = plan.GamePath(file.Dest);
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             string temp = target + ".wuwa-apply.tmp";
             if (File.Exists(temp)) File.Delete(temp);
-            File.Copy(source, temp, false);
-            if (!FileMatches(temp, file)) { try { File.Delete(temp); } catch { } throw new SwitchException("临时文件校验失败：" + file.Dest); }
+            long copied = 0;
+            bool verified = false;
+            string actualHash = "";
+            try
+            {
+                const int bufferSize = 1048576;
+                byte[] buffer = new byte[bufferSize];
+                long nextReport = 4L * 1024 * 1024;
+                using (MD5 md5 = MD5.Create())
+                using (FileStream input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize, FileOptions.SequentialScan))
+                using (FileStream dst = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize, FileOptions.SequentialScan))
+                {
+                    int read;
+                    while ((read = input.Read(buffer, 0, bufferSize)) > 0)
+                    {
+                        dst.Write(buffer, 0, read);
+                        md5.TransformBlock(buffer, 0, read, null, 0);
+                        copied += read;
+                        if (progress != null && copied >= nextReport)
+                        {
+                            nextReport += 4L * 1024 * 1024;
+                            progress(copied);
+                        }
+                    }
+                    md5.TransformFinalBlock(new byte[0], 0, 0);
+                    actualHash = ToHex(md5.Hash);
+                    verified = copied == file.Size &&
+                        String.Equals(actualHash, file.Md5, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                throw;
+            }
+            if (!verified)
+            {
+                try { File.Delete(temp); } catch { }
+                throw new SwitchException("临时文件校验失败：" + file.Dest);
+            }
             if (File.Exists(target))
             {
                 try { File.Replace(temp, target, null); }
                 catch { File.Delete(target); File.Move(temp, target); }
             }
             else File.Move(temp, target);
+        }
+
+        private static string ToHex(byte[] hash)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (byte b in hash) sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+            return sb.ToString();
         }
 
         private static bool FileMatches(string path, ApplyFileEntry file)

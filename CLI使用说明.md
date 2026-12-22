@@ -176,6 +176,7 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update|delete [�
 # 只应用增量更新（正式版本切换后才允许；--allow-unopened 仅演练）
 & 'E:\WuWa Switch\tools\WuWaCli.exe' resources apply --region cn --tier uhd --dry-run --allow-unopened
 & 'E:\WuWa Switch\tools\WuWaCli.exe' resources apply --region cn --tier uhd
+# 每成功应用一个分包就立即删除其 launcherDownload/<分包>/<版本> 下载缓存（应用一个、删除一个，含 staging 副本）；失败时停止并保留未完成分包缓存，重试只需应用剩余分包
 
 # 删除档位资源：先演练查看会删哪些目录/文件与可释放空间，再执行（不可恢复）
 & 'E:\WuWa Switch\tools\WuWaCli.exe' resources delete --region cn --tier uhd --dry-run

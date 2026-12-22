@@ -157,9 +157,24 @@ internal static class IncrementalApplyTests
         Assert(dry.Migrated == 0 && System.IO.File.ReadAllText(Path.Combine(game, "Client", "Content", "UHD", "a.pak")) == "old-a",
             "dry-run apply does not touch game files");
 
-        ApplyPackResult result = IncrementalApplier.Apply(plan, false, null);
+        long progressDone = -1, progressTotal = 0;
+        int progressReports = 0;
+        bool progressMonotonic = true, progressItemBounds = true;
+        ApplyPackResult result = IncrementalApplier.Apply(plan, false, null,
+            delegate(long done, long total, int items, int all)
+            {
+                progressReports++;
+                if (done < progressDone) progressMonotonic = false;
+                if (items < 0 || items > all || all <= 0) progressItemBounds = false;
+                progressDone = done;
+                progressTotal = total;
+                if (all != plan.ApplyStepCount()) progressItemBounds = false;
+            });
         Assert(result.Failed == 0 && result.Migrated == 1 && result.Deleted == 1,
             "apply migrates verified files and deletes obsolete ones");
+        Assert(progressReports >= 2 && progressMonotonic && progressItemBounds && progressTotal > 0 &&
+            progressDone == progressTotal && progressTotal == plan.ApplyWorkBytes(),
+            "apply reports monotonic progress with final done == total work");
         Assert(System.IO.File.ReadAllText(Path.Combine(game, "Client", "Content", "UHD", "a.pak")) == "new-a",
             "apply writes the official file content into the game directory");
         Assert(!System.IO.File.Exists(Path.Combine(game, "Client", "Content", "UHD", "old.pak")),
@@ -203,6 +218,79 @@ internal static class IncrementalApplyTests
             "local cache can be applied without any official index");
         Assert(ResourcePackPlanner.LocalBundleVersion(game, "uhd") == "3.9.0",
             "local cache apply registers the new bundle version");
+    }
+
+    private static void TestCleanupDownloadedCache(string root)
+    {
+        string game = MakeGame(Path.Combine(root, "cleanup"));
+        string cache = Cache(game, "uhd");
+        Write(Path.Combine(cache, "gameResources.json"), Manifest("new-a", false));
+        Write(Path.Combine(cache, "Client", "Content", "UHD", "a.pak"), "new-a");
+        Write(Path.Combine(cache, "wuwa-switch-plan.json"), "{}");
+        Write(Path.Combine(cache, "wuwa-switch-staging", "files", "Client", "Content", "UHD", "a.pak"), "new-a");
+        ApplyPackPlan plan = IncrementalApplyPlanner.BuildLocalPack(game, "uhd", "3.9.0", "3.8.0", "");
+        Assert(plan != null && IncrementalApplier.Apply(plan, false, null).Failed == 0,
+            "cleanup fixture applies the predownload cache");
+
+        CacheCleanupResult cleaned = IncrementalApplier.CleanupDownloadedCache(plan, null);
+        Assert(cleaned.DeletedFiles >= 4 && cleaned.FailedFiles == 0 && cleaned.FreedBytes > 0,
+            "cleanup removes downloaded cache and staging files");
+        Assert(!Directory.Exists(cache),
+            "cleanup removes the whole consumed version cache directory");
+        Assert(System.IO.File.Exists(Path.Combine(game, "Client", "Content", "UHD", "a.pak")),
+            "cleanup keeps the installed game files untouched");
+        Assert(Directory.Exists(Path.Combine(game, "launcherDownload")),
+            "cleanup keeps the launcherDownload root directory");
+        CacheCleanupResult again = IncrementalApplier.CleanupDownloadedCache(plan, null);
+        Assert(again.DeletedFiles == 0 && again.FailedFiles == 0, "cleanup is idempotent");
+
+        string guard = Path.Combine(root, "guard-cleanup");
+        Directory.CreateDirectory(guard);
+        Write(Path.Combine(guard, "gameResources.json"), "{}");
+        ApplyPackPlan unsafePlan = new ApplyPackPlan();
+        unsafePlan.ClientDir = Path.Combine(guard, "game");
+        unsafePlan.CacheDir = guard;
+        CacheCleanupResult refused = IncrementalApplier.CleanupDownloadedCache(unsafePlan, null);
+        Assert(refused.DeletedFiles == 0 && System.IO.File.Exists(Path.Combine(guard, "gameResources.json")),
+            "cleanup refuses a parent of the game directory");
+
+        string stray = Path.Combine(ResourcePackPlanner.OfficialPredownloadRoot(game), "uhd", "stray");
+        Write(Path.Combine(stray, "keep.txt"), "keep");
+        ApplyPackPlan strayPlan = new ApplyPackPlan();
+        strayPlan.ClientDir = game;
+        strayPlan.CacheDir = stray;
+        CacheCleanupResult skipped = IncrementalApplier.CleanupDownloadedCache(strayPlan, null);
+        Assert(skipped.DeletedFiles == 0 && System.IO.File.Exists(Path.Combine(stray, "keep.txt")),
+            "cleanup skips directories without predownload markers");
+    }
+
+    private static void TestDeferredRegistration(string root)
+    {
+        string game = MakeGame(Path.Combine(root, "deferred"));
+        string cache = Cache(game, "uhd");
+        Write(Path.Combine(cache, "gameResources.json"), Manifest("new-a", false));
+        Write(Path.Combine(cache, "Client", "Content", "UHD", "a.pak"), "new-a");
+        ApplyPackPlan plan = IncrementalApplyPlanner.BuildLocalPack(game, "uhd", "3.9.0", "3.8.0", "");
+        Assert(plan != null && IncrementalApplier.Apply(plan, false, null, null, false).Failed == 0,
+            "apply without registration succeeds");
+        Assert(ResourcePackPlanner.LocalBundleVersion(game, "uhd") == "3.8.0",
+            "deferred registration keeps the bundle version until every pack is applied");
+        IncrementalApplier.RegisterBundleVersion(game, "uhd", "3.9.0");
+        Assert(ResourcePackPlanner.LocalBundleVersion(game, "uhd") == "3.9.0",
+            "explicit bundle registration records the target version after all packs");
+        Assert(IncrementalApplyPlanner.AppliedPacks(game, "uhd", "3.9.0").Count == 0,
+            "no applied-pack marker exists before recording");
+
+        IncrementalApplyPlanner.RecordAppliedPack(game, "uhd", "common", "3.9.0");
+        IncrementalApplyPlanner.RecordAppliedPack(game, "uhd", "uhd", "3.9.0");
+        HashSet<string> applied = IncrementalApplyPlanner.AppliedPacks(game, "uhd", "3.9.0");
+        Assert(applied.Count == 2 && applied.Contains("common") && applied.Contains("uhd"),
+            "applied packs are recorded per tier and target version");
+        Assert(IncrementalApplyPlanner.AppliedPacks(game, "uhd", "4.0.0").Count == 0,
+            "applied-pack marker for another version is ignored");
+        IncrementalApplyPlanner.ClearAppliedPacks(game, "uhd");
+        Assert(IncrementalApplyPlanner.AppliedPacks(game, "uhd", "3.9.0").Count == 0,
+            "clearing applied packs removes the retry marker");
     }
 
     private static void TestMarkPredownloadComplete(string root)
@@ -285,6 +373,8 @@ internal static class IncrementalApplyTests
             TestPlanner(root);
             TestApply(root);
             TestLocalCache(root);
+            TestCleanupDownloadedCache(root);
+            TestDeferredRegistration(root);
             TestMarkPredownloadComplete(root);
         }
         catch (Exception ex)

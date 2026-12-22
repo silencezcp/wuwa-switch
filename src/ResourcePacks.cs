@@ -1316,9 +1316,21 @@ namespace WuWaSwitch
     {
         public static readonly string[] Tiers = { "uhd", "hd", "sd" };
 
+        // A background check that finished recently can be reused when starting the game
+        // instead of repeating a synchronous network verification on every launch.
+        public const double LaunchReuseSeconds = 300.0;
+
         public static string Key(Region region, string tier)
         {
             return Regions.Key(region) + ":" + ResourcePackPlanner.NormalizeTier(tier);
+        }
+
+        public static bool IsFreshForLaunch(TierIntegrity report, DateTime verifiedUtc, DateTime nowUtc)
+        {
+            if (report == null || !report.Checked) return false;
+            if (verifiedUtc == DateTime.MinValue) return false;
+            double age = (nowUtc - verifiedUtc).TotalSeconds;
+            return age >= 0 && age <= LaunchReuseSeconds;
         }
 
         public static TierIntegrity CheckTier(OfficialIndex index, Region region, string tier, string clientDir,

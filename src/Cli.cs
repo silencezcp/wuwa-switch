@@ -454,11 +454,32 @@ namespace WuWaSwitch
                 }
             }
             string hpatchz = IncrementalApplyPlanner.FindHpatchz(manager.Options.LauncherDir(region));
+            string targetVersion = index.PredownloadPacks[packs[0]].Version;
             Console.WriteLine("[" + Regions.DisplayName(region) + "] 应用增量更新 " + from + " → " +
-                index.PredownloadPacks[packs[0]].Version + "；分包 " + String.Join(", ", packs.ToArray()));
+                targetVersion + "；分包 " + String.Join(", ", packs.ToArray()));
             Console.WriteLine("  补丁器: " + (String.IsNullOrEmpty(hpatchz) ? "未找到官方 hpatchz.exe（差分组回退完整下载）" : hpatchz));
             int exit = 0;
-            foreach (string pack in packs)
+            int cleanedFiles = 0, failedClean = 0;
+            long freedBytes = 0;
+            // A previous run may have applied (and already deleted) some packs before stopping;
+            // only the remaining packs need to be processed.
+            HashSet<string> appliedPacks = IncrementalApplyPlanner.AppliedPacks(clientDir, tier, targetVersion);
+            List<string> pendingPacks = packs.Where(x => !appliedPacks.Contains(x)).ToList();
+            if (appliedPacks.Count > 0 && pendingPacks.Count == 0)
+            {
+                if (!dryRun)
+                {
+                    try
+                    {
+                        IncrementalApplier.RegisterBundleVersion(clientDir, tier, targetVersion);
+                        IncrementalApplyPlanner.ClearAppliedPacks(clientDir, tier);
+                    }
+                    catch (Exception ex) { Console.Error.WriteLine("  登记版本失败：" + ex.Message); return 3; }
+                }
+                Console.WriteLine("  所有分包均已在此前的更新中应用，无需重复处理。");
+                return 0;
+            }
+            foreach (string pack in pendingPacks)
             {
                 ApplyPackPlan plan;
                 try { plan = IncrementalApplyPlanner.BuildPack(index, region, pack, clientDir, cacheRoot, from, hpatchz, null); }
@@ -470,13 +491,50 @@ namespace WuWaSwitch
                         String.Join(",", packs.ToArray()) + " --tier " + tier + "。");
                     return 3;
                 }
-                ApplyPackResult result = IncrementalApplier.Apply(plan, dryRun, System.Console.WriteLine);
+                ApplyPackResult result = IncrementalApplier.Apply(plan, dryRun, System.Console.WriteLine, null, false);
                 Console.WriteLine("  " + pack + " 应用" + (dryRun ? "演练" : "完成") + "：迁移 " + result.Migrated +
                     "，回退下载 " + result.FallbackFiles + "，删除 " + result.Deleted + "，失败 " + result.Failed);
                 foreach (string error in result.Errors.Take(10)) Console.WriteLine("    失败: " + error);
-                if (result.Failed > 0) exit = 3;
+                if (result.Failed > 0) { exit = 3; break; }
+                if (!dryRun)
+                {
+                    // Apply one pack, delete one: remove this pack's downloaded cache right away.
+                    CacheCleanupResult cleanup = IncrementalApplier.CleanupDownloadedCache(plan, System.Console.WriteLine);
+                    cleanedFiles += cleanup.DeletedFiles;
+                    freedBytes += cleanup.FreedBytes;
+                    failedClean += cleanup.FailedFiles;
+                    try { IncrementalApplyPlanner.RecordAppliedPack(clientDir, tier, pack, targetVersion); }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine("  记录已应用分包失败：" + ex.Message);
+                        exit = 3;
+                        break;
+                    }
+                }
             }
-            if (!dryRun) Console.WriteLine("应用结束，版本已登记。若出现版本错配可重新执行 resources verify 或 resources update 修复。");
+            if (!dryRun && exit == 0)
+            {
+                try
+                {
+                    IncrementalApplier.RegisterBundleVersion(clientDir, tier, targetVersion);
+                    IncrementalApplyPlanner.ClearAppliedPacks(clientDir, tier);
+                }
+                catch (Exception ex) { Console.Error.WriteLine("  登记版本失败：" + ex.Message); exit = 3; }
+                if (cleanedFiles > 0)
+                    Console.WriteLine("  已清理本次下载的缓存 " + cleanedFiles + " 个文件，释放 " +
+                        ResourcePackDownloader.FormatBytes(freedBytes) + "。");
+                if (failedClean > 0)
+                    Console.WriteLine("  另有 " + failedClean + " 个缓存文件未能删除（可能被占用），可关闭官方启动器后手动删除。");
+            }
+            else if (!dryRun && (cleanedFiles > 0 || freedBytes > 0))
+            {
+                Console.WriteLine("  已成功应用的包缓存已清理 " + cleanedFiles + " 个文件，释放 " +
+                    ResourcePackDownloader.FormatBytes(freedBytes) + "；未完成包的缓存已保留，重试时只需应用剩余分包。");
+            }
+            if (!dryRun)
+                Console.WriteLine(exit == 0
+                    ? "应用结束，版本已登记。若出现版本错配可重新执行 resources verify 或 resources update 修复。"
+                    : "应用未全部完成：已应用的包缓存已清理，未完成包的缓存已保留。");
             return exit;
         }
 

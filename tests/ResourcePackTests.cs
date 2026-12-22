@@ -168,6 +168,15 @@ internal static class ResourcePackTests
                 delegate(string u) { return wrongMd5Manifest; });
             Assert(deep.Checked && !deep.Complete && deep.Md5Mismatch == 1,
                 "deep verification with --force-md5 detects a corrupted file");
+            DateTime checkNow = new DateTime(2026, 12, 22, 1, 0, 0, DateTimeKind.Utc);
+            Assert(ResourceIntegrityChecker.IsFreshForLaunch(complete, checkNow.AddSeconds(-12), checkNow) &&
+                ResourceIntegrityChecker.IsFreshForLaunch(complete, checkNow.AddSeconds(-ResourceIntegrityChecker.LaunchReuseSeconds), checkNow) &&
+                ResourceIntegrityChecker.IsFreshForLaunch(uhdReport, checkNow.AddSeconds(-12), checkNow) &&
+                !ResourceIntegrityChecker.IsFreshForLaunch(complete, checkNow.AddSeconds(-ResourceIntegrityChecker.LaunchReuseSeconds - 1), checkNow) &&
+                !ResourceIntegrityChecker.IsFreshForLaunch(complete, DateTime.MinValue, checkNow) &&
+                !ResourceIntegrityChecker.IsFreshForLaunch(complete, checkNow.AddSeconds(5), checkNow) &&
+                !ResourceIntegrityChecker.IsFreshForLaunch(hdReport, checkNow.AddSeconds(-12), checkNow),
+                "launch reuses a recent completed background check, but rejects stale, invalidated or unchecked reports");
 
             // Both the UI tier button and the CLI must resolve the same client directory.
             ManagerOptions opts = new ManagerOptions();

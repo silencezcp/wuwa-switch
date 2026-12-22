@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -521,12 +522,32 @@ namespace WuWaSwitch
                     Log("无法确定增量起点版本，将直接使用官方资源包更新。");
                 string hpatchz = IncrementalApplyPlanner.FindHpatchz(_options.LauncherDir(_region));
 
+                // Packs already applied (and cleaned) by an interrupted update only need the
+                // remaining packs; applying and deleting one pack at a time keeps disk usage low.
+                HashSet<string> appliedPacks = IncrementalApplyPlanner.AppliedPacks(clientDir, _tier, target);
+                List<string> pendingPacks = packs.Where(delegate(string name) { return !appliedPacks.Contains(name); }).ToList();
+                if (appliedPacks.Count > 0 && pendingPacks.Count == 0)
+                {
+                    try
+                    {
+                        IncrementalApplier.RegisterBundleVersion(clientDir, _tier, target);
+                        IncrementalApplyPlanner.ClearAppliedPacks(clientDir, _tier);
+                        Finish(true, "本地预下载更新已完成。\r\n版本 " + from + " → " + target + " 的 " +
+                            _tier.ToUpperInvariant() + " 资源已在之前更新完毕，无需重复处理。");
+                    }
+                    catch (Exception ex)
+                    {
+                        Finish(false, "本地预下载更新未完成。\r\n登记版本失败：" + ex.Message);
+                    }
+                    return;
+                }
+
                 // Path A: a complete local predownload cache wins. It can be applied even
                 // after the official index drops its predownload section at maintenance end.
                 List<ApplyPackPlan> plans = new List<ApplyPackPlan>();
-                if (!String.IsNullOrEmpty(from))
+                if (!String.IsNullOrEmpty(from) && pendingPacks.Count > 0)
                 {
-                    foreach (string pack in packs)
+                    foreach (string pack in pendingPacks)
                     {
                         PackInfo pre;
                         ApplyPackPlan plan = null;
@@ -552,24 +573,89 @@ namespace WuWaSwitch
                     }
                 }
 
-                if (plans.Count == packs.Count && plans.Count > 0)
+                if (plans.Count == pendingPacks.Count && plans.Count > 0)
                 {
                     SetSource("本地预下载缓存 · " + from + " → " + target);
                     SetStage("正在应用本地预下载…");
                     SetFooter("不重新下载官方包，直接应用到游戏目录");
-                    int migrated = 0, deleted = 0, fallback = 0, failed = 0;
+                    long totalWork = 0;
+                    int totalSteps = 0;
                     foreach (ApplyPackPlan plan in plans)
                     {
-                        ApplyPackResult result = IncrementalApplier.Apply(plan, false, Log);
+                        long planBytes = plan.ApplyWorkBytes();
+                        totalWork += planBytes > 0 ? planBytes : Math.Max(1, plan.ApplyStepCount());
+                        totalSteps += plan.ApplyStepCount();
+                    }
+                    int migrated = 0, deleted = 0, fallback = 0, failed = 0;
+                    CacheCleanupResult cleanup = new CacheCleanupResult();
+                    bool stopped = false;
+                    long baseWork = 0;
+                    int baseSteps = 0;
+                    foreach (ApplyPackPlan plan in plans)
+                    {
+                        long planBytes = plan.ApplyWorkBytes();
+                        int planSteps = plan.ApplyStepCount();
+                        long planWork = planBytes > 0 ? planBytes : Math.Max(1, planSteps);
+                        long localBase = baseWork;
+                        int localSteps = baseSteps;
+                        long capturedBytes = planBytes;
+                        SetFooter("正在应用 " + plan.Name.ToUpperInvariant() + " 差分组与文件 · " + from + " → " + target);
+                        SetProgress(localBase, totalWork, localSteps, totalSteps);
+                        ApplyPackResult result = IncrementalApplier.Apply(plan, false, Log,
+                            delegate(long done, long total, int items, int all)
+                            {
+                                long scaled = capturedBytes > 0
+                                    ? Math.Min(planWork, Math.Max(0L, done))
+                                    : Math.Min(planWork, Math.Max(0, items));
+                                SetProgress(localBase + scaled, totalWork, localSteps + items, totalSteps);
+                            }, false);
+                        baseWork += planWork;
+                        baseSteps += planSteps;
+                        SetProgress(baseWork, totalWork, baseSteps, totalSteps);
                         migrated += result.Migrated;
                         deleted += result.Deleted;
                         fallback += result.FallbackFiles;
                         failed += result.Failed;
                         foreach (string error in result.Errors) Log("  失败：" + error);
+                        if (result.Failed > 0) { stopped = true; break; }
+
+                        // Apply one pack, delete one: free that pack's downloaded cache right
+                        // away so the second pack's staging copy never stacks on top of it.
+                        SetFooter("已应用 " + plan.Name.ToUpperInvariant() + "，正在删除其已下载缓存…");
+                        CacheCleanupResult item = IncrementalApplier.CleanupDownloadedCache(plan, Log);
+                        cleanup.DeletedFiles += item.DeletedFiles;
+                        cleanup.FreedBytes += item.FreedBytes;
+                        cleanup.FailedFiles += item.FailedFiles;
+                        cleanup.Errors.AddRange(item.Errors);
+                        foreach (string error in item.Errors.Take(4)) Log("  清理失败：" + error);
+                        try { IncrementalApplyPlanner.RecordAppliedPack(clientDir, _tier, plan.Name, target); }
+                        catch (Exception ex) { Log("  记录已应用分包失败：" + ex.Message); }
+                    }
+                    if (!stopped)
+                    {
+                        try
+                        {
+                            IncrementalApplier.RegisterBundleVersion(clientDir, _tier, target);
+                            IncrementalApplyPlanner.ClearAppliedPacks(clientDir, _tier);
+                        }
+                        catch (Exception ex) { failed++; Log("  登记版本失败：" + ex.Message); }
                     }
                     string message = failed == 0 ? "本地预下载更新完成。" : "本地预下载更新部分未完成。";
                     message += "\r\n版本 " + from + " → " + target + "；迁移 " + migrated + " 个文件，删除 " + deleted +
                         " 个旧文件，回退下载 " + fallback + "，失败 " + failed + "。";
+                    if (failed == 0)
+                    {
+                        message += "\r\n已逐个清理本次下载的缓存 " + cleanup.DeletedFiles + " 个文件，释放 " +
+                            ResourcePackDownloader.FormatBytes(cleanup.FreedBytes) + "。";
+                        if (cleanup.FailedFiles > 0)
+                            message += "\r\n另有 " + cleanup.FailedFiles + " 个缓存文件未能删除（可能被占用），" +
+                                "可关闭官方启动器后手动删除 launcherDownload 下的对应版本目录。";
+                    }
+                    else if (cleanup.DeletedFiles > 0 || cleanup.FreedBytes > 0)
+                    {
+                        message += "\r\n已成功应用的包缓存已清理 " + cleanup.DeletedFiles + " 个文件，释放 " +
+                            ResourcePackDownloader.FormatBytes(cleanup.FreedBytes) + "；未完成包的缓存已保留，重试时只需应用剩余分包。";
+                    }
                     Finish(failed == 0, message);
                     return;
                 }
