@@ -36,6 +36,7 @@ namespace WuWaSwitch
         private int _wantB = -1;
         private int _activeA = -1;
         private int _activeB = -1;
+        private double _origin = Double.NaN;
 
         public int FrameCount { get { return _count; } }
         public int Fps { get { return _fps; } }
@@ -59,6 +60,20 @@ namespace WuWaSwitch
                 if (read != data.Length) return null;
                 return new BackgroundAnimation(data);
             }
+        }
+
+        /// <summary>Loads a pack from a cached official background file (used by the auto-updater).</summary>
+        public static BackgroundAnimation TryLoadFile(string path)
+        {
+            if (String.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            try { return new BackgroundAnimation(File.ReadAllBytes(path)); }
+            catch { return null; }
+        }
+
+        public static BackgroundAnimation TryLoadBytes(byte[] pack)
+        {
+            try { return new BackgroundAnimation(pack); }
+            catch { return null; }
         }
 
         private BackgroundAnimation(byte[] pack)
@@ -225,7 +240,8 @@ namespace WuWaSwitch
         public void Draw(Graphics g, RectangleF dest, double now)
         {
             if (_disposed || _count <= 0 || dest.Width <= 0f || dest.Height <= 0f) return;
-            double pos = now * _fps;
+            if (Double.IsNaN(_origin)) _origin = now;
+            double pos = (now - _origin) * _fps;
             if (pos < 0) pos = 0;
             double whole = Math.Floor(pos);
             int idx = (int)(whole % _count);

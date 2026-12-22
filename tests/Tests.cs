@@ -299,6 +299,7 @@ internal static class Tests
         int applyFailures = IncrementalApplyTests.Run();
         int cleanupFailures = TierCleanupTests.Run();
         int webdavFailures = WebDavTests.Run();
-        return _failed == 0 && gachaFailures == 0 && accountFailures == 0 && settingsFailures == 0 && resourceFailures == 0 && applyFailures == 0 && cleanupFailures == 0 && webdavFailures == 0 ? 0 : 1;
+        int backgroundFailures = BackgroundTests.Run();
+        return _failed == 0 && gachaFailures == 0 && accountFailures == 0 && settingsFailures == 0 && resourceFailures == 0 && applyFailures == 0 && cleanupFailures == 0 && webdavFailures == 0 && backgroundFailures == 0 ? 0 : 1;
     }
 }

@@ -199,6 +199,48 @@ internal static class ResourcePackTests
                 delegate(string u) { return optionalManifest; });
             Assert(optionalPlan.FileCount == 1 && optionalPlan.Existing == 0,
                 "official versioned Client/Saved/Resources optional-pack path is allowed");
+            byte[] videoManifest = Encoding.UTF8.GetBytes(Json(Dict("resource", new object[] {
+                Dict("dest", "Client/Saved/Resources/Video/uhd/Paks/512_1/Video_512_1-UHD-WindowsNoEditor.pak", "md5", md5, "size", (long)payloadBytes.Length)
+            })));
+            ResourcePlan videoPlan = ResourcePackPlanner.BuildInstallPlan(index, Region.China, "uhd", client, false, false,
+                delegate(string u) { return videoManifest; });
+            Assert(videoPlan.FileCount == 0 && videoPlan.Items.Count == 0 && videoPlan.TotalBytes == 0,
+                "game-managed 4.0 video packs under Client/Saved/Resources/Video are excluded from install plans");
+            byte[] otherTierVideo = Encoding.UTF8.GetBytes(Json(Dict("resource", new object[] {
+                Dict("dest", "Client/Saved/Resources/Video/hd/Paks/512_1/Video_512_1-HD-WindowsNoEditor.pak", "md5", md5, "size", (long)payloadBytes.Length)
+            })));
+            ResourcePlan otherTierVideoPlan = ResourcePackPlanner.BuildInstallPlan(index, Region.China, "uhd", client, false, false,
+                delegate(string u) { return otherTierVideo; });
+            Assert(otherTierVideoPlan.FileCount == 0,
+                "game-managed video entries are ignored regardless of tier instead of being rejected or downloaded");
+            byte[] mixedVideoManifest = Encoding.UTF8.GetBytes(Json(Dict("resource", new object[] {
+                Dict("dest", "Client/Content/UHD/a.pak", "md5", md5, "size", (long)payloadBytes.Length),
+                Dict("dest", "Client/Saved/Resources/Video/uhd/Paks/518_1/Video_518_1-UHD-WindowsNoEditor.pak", "md5", "00000000000000000000000000000000", "size", 1L)
+            })));
+            ResourcePlan mixedVideoPlan = ResourcePackPlanner.BuildInstallPlan(index, Region.China, "uhd", client, false, false,
+                delegate(string u) { return mixedVideoManifest; });
+            Assert(mixedVideoPlan.FileCount == 1 && mixedVideoPlan.Existing == 1 && mixedVideoPlan.Items.Count == 0,
+                "a stale video entry never fails integrity checks or triggers a download when core files are complete");
+            byte[] futureResourceManifest = Encoding.UTF8.GetBytes(Json(Dict("resource", new object[] {
+                Dict("dest", "Client/Saved/Resources/Audio/uhd/a.pak", "md5", md5, "size", (long)payloadBytes.Length)
+            })));
+            Assert(ResourcePackPlanner.BuildInstallPlan(index, Region.China, "uhd", client, false, false,
+                delegate(string u) { return futureResourceManifest; }).FileCount == 1,
+                "future tier-scoped resource directory under Client/Saved/Resources is accepted structurally");
+            byte[] unscopedResourceManifest = Encoding.UTF8.GetBytes(Json(Dict("resource", new object[] {
+                Dict("dest", "Client/Saved/Resources/Audio/base/a.pak", "md5", md5, "size", (long)payloadBytes.Length)
+            })));
+            bool unscopedBlocked = false;
+            try { ResourcePackPlanner.BuildInstallPlan(index, Region.China, "uhd", client, false, false, delegate(string u) { return unscopedResourceManifest; }); }
+            catch (SwitchException) { unscopedBlocked = true; }
+            Assert(unscopedBlocked, "resource path without a tier scope is rejected");
+            byte[] outsideClientManifest = Encoding.UTF8.GetBytes(Json(Dict("resource", new object[] {
+                Dict("dest", "Other/uhd/a.pak", "md5", md5, "size", (long)payloadBytes.Length)
+            })));
+            bool outsideClientBlocked = false;
+            try { ResourcePackPlanner.BuildInstallPlan(index, Region.China, "uhd", client, false, false, delegate(string u) { return outsideClientManifest; }); }
+            catch (SwitchException) { outsideClientBlocked = true; }
+            Assert(outsideClientBlocked, "path outside the Client directory is rejected");
             byte[] wrongVersionManifest = Encoding.UTF8.GetBytes(Json(Dict("resource", new object[] {
                 Dict("dest", "Client/Saved/Resources/3.7.0/Option/a.sig", "md5", md5, "size", (long)payloadBytes.Length)
             })));

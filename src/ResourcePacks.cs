@@ -136,6 +136,7 @@ namespace WuWaSwitch
         public bool PredownloadSwitch;
         public Dictionary<string, PackInfo> PredownloadPacks = new Dictionary<string, PackInfo>(StringComparer.OrdinalIgnoreCase);
         public string PredownloadSource = "";
+        public string BackgroundFunctionCode = "";
 
         public PackInfo Pack(string name)
         {
@@ -182,7 +183,16 @@ namespace WuWaSwitch
             if (root.TryGetValue("config", out config))
             {
                 IDictionary<string, object> configDict = AsDict(config);
-                if (configDict != null) index.PredownloadSwitch = ParseSwitch(JsonCodec.Str(configDict, "predownloadSwitch"));
+                if (configDict != null)
+                {
+                    index.PredownloadSwitch = ParseSwitch(JsonCodec.Str(configDict, "predownloadSwitch"));
+                    object functionCode;
+                    if (configDict.TryGetValue("functionCode", out functionCode))
+                    {
+                        IDictionary<string, object> codes = AsDict(functionCode);
+                        if (codes != null) index.BackgroundFunctionCode = JsonCodec.Str(codes, "background");
+                    }
+                }
             }
             else index.PredownloadSwitch = ParseSwitch(JsonCodec.Str(root, "predownloadSwitch"));
 
@@ -459,6 +469,40 @@ namespace WuWaSwitch
         public static string GetText(string url)
         {
             return Encoding.UTF8.GetString(GetBytes(url));
+        }
+
+        /// <summary>Streams a small auxiliary asset (e.g. the official background clip) to disk.</summary>
+        public static void DownloadToFile(string url, string path, Action<long, long> progress)
+        {
+            string temp = path + ".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            try
+            {
+                HttpWebRequest request = Create(url, false);
+                request.Timeout = 60000;
+                using (WebResponse response = request.GetResponse())
+                using (Stream input = response.GetResponseStream())
+                using (FileStream output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+                {
+                    long total = response.ContentLength;
+                    byte[] buffer = new byte[65536];
+                    long done = 0;
+                    int read;
+                    while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        output.Write(buffer, 0, read);
+                        done += read;
+                        if (progress != null) progress(done, total > 0 ? total : done);
+                    }
+                }
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(temp, path);
+            }
+            catch
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                throw;
+            }
         }
 
         public static void DownloadFile(string url, string path, long expectedSize, string expectedMd5, Action<long, long> progress)
@@ -857,13 +901,46 @@ namespace WuWaSwitch
             byte[] bytes = Fetch(fetchBytes, manifestUrl);
             VerifyManifest(bytes, pack.IndexFileMd5, manifestUrl);
             ResourceManifest manifest = ResourceManifest.Parse(Encoding.UTF8.GetString(bytes));
-            List<string> prefixes = new List<string>();
-            prefixes.Add("Client/Content/" + tier.ToUpperInvariant() + "/");
-            // 3.7+ optional packs live in a versioned Client/Saved/Resources directory.
-            if (!String.IsNullOrEmpty(pack.Version)) prefixes.Add("Client/Saved/Resources/" + pack.Version + "/");
             string baseUrl = JoinUrl(index.CdnUrl, pack.BaseUrl);
-            Fill(plan, manifest, baseUrl, index.CdnUrl, prefixes, forceMd5, null);
+            Fill(plan, manifest, baseUrl, index.CdnUrl,
+                delegate(string dest) { return IsAllowedInstallDest(dest, tier, pack.Version); }, forceMd5, null);
             return plan;
+        }
+
+        /// <summary>
+        /// Structural destination guard for install plans: a tier pack may only write into a
+        /// tier-scoped folder under Client (a directory component equal to the tier, such as
+        /// Client/Content/UHD or Client/Saved/Resources/Video/UHD, or a Client/Saved/Resources
+        /// directory suffixed with _TIER / -TIER), or the pack's versioned optional-pack
+        /// directory Client/Saved/Resources/&lt;version&gt;/. New resource directories added by
+        /// future game versions (3.7 added versioned optional packs, 4.0 added Video/&lt;tier&gt;)
+        /// are accepted without relaxing the cross-tier or out-of-client guards.
+        /// </summary>
+        private static bool IsAllowedInstallDest(string normalized, string tier, string version)
+        {
+            const string root = "Client/";
+            if (!normalized.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return false;
+            string[] segments = normalized.Substring(root.Length).Split('/');
+            if (segments.Length < 3) return false;
+            bool savedResources = segments.Length >= 3 &&
+                String.Equals(segments[0], "Saved", StringComparison.OrdinalIgnoreCase) &&
+                String.Equals(segments[1], "Resources", StringComparison.OrdinalIgnoreCase);
+            if (savedResources && !String.IsNullOrEmpty(version) &&
+                String.Equals(segments[2], version, StringComparison.OrdinalIgnoreCase))
+                return true;
+            string token = tier.ToUpperInvariant();
+            string underscore = "_" + token;
+            string dash = "-" + token;
+            for (int i = 0; i < segments.Length - 1; i++)
+            {
+                string segment = segments[i];
+                if (String.Equals(segment, token, StringComparison.OrdinalIgnoreCase)) return true;
+                if (savedResources && i >= 2 &&
+                    (segment.EndsWith(underscore, StringComparison.OrdinalIgnoreCase) ||
+                     segment.EndsWith(dash, StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>Official launcher predownload root: &lt;game dir&gt;/launcherDownload.</summary>
@@ -958,7 +1035,7 @@ namespace WuWaSwitch
             string baseUrl = JoinUrl(index.CdnUrl, patch.BaseUrl);
             // Default is a size-based check: MD5 of every cached file (tens of GiB) is
             // only requested explicitly with --force-md5. Downloads are always verified.
-            Fill(plan, manifest, baseUrl, index.CdnUrl, new List<string>(), forceMd5, progress);
+            Fill(plan, manifest, baseUrl, index.CdnUrl, null, forceMd5, progress);
             return plan;
         }
 
@@ -987,7 +1064,7 @@ namespace WuWaSwitch
         }
 
         private static void Fill(ResourcePlan plan, ResourceManifest manifest, string baseUrl, string cdnUrl,
-            List<string> allowedPrefixes, bool forceMd5, Action<string> progress)
+            Func<string, bool> allowedDest, bool forceMd5, Action<string> progress)
         {
             string root = plan.RootDir;
             int count = 0;
@@ -997,13 +1074,13 @@ namespace WuWaSwitch
                 if (progress != null && (count % 12 == 0 || count == manifest.Entries.Count))
                     progress("正在校验本地缓存 " + count + "/" + manifest.Entries.Count + " 项…");
                 string normalized = NormalizeDest(entry.Dest);
-                if (allowedPrefixes != null && allowedPrefixes.Count > 0)
-                {
-                    bool allowed = false;
-                    foreach (string prefix in allowedPrefixes)
-                        if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { allowed = true; break; }
-                    if (!allowed) throw new SwitchException("清单路径越界到未授权目录：" + entry.Dest);
-                }
+                // 4.0 video packs under Client/Saved/Resources/Video are maintained by the
+                // game/launcher's own video manifest, which can be newer than the quality
+                // pack's indexFile. Owning or overwriting them here made the game detect
+                // "outdated" videos and re-download hundreds of MiB after every launch.
+                if (IsGameManagedVideoDest(normalized)) continue;
+                if (allowedDest != null && !allowedDest(normalized))
+                    throw new SwitchException("清单路径越界到未授权目录：" + entry.Dest);
                 string local = Path.GetFullPath(Path.Combine(root, normalized.Replace('/', Path.DirectorySeparatorChar)));
                 if (!local.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new SwitchException("清单路径越出目标目录：" + entry.Dest);
@@ -1039,6 +1116,18 @@ namespace WuWaSwitch
                 plan.Items.Add(item);
                 plan.TotalBytes += entry.Size;
             }
+        }
+
+        /// <summary>
+        /// Tier cutscene videos live under Client/Saved/Resources/Video/ and are hot-updated
+        /// by the official game/launcher outside the quality pack manifest. Plans must leave
+        /// them untouched so a stale pack manifest never overwrites newer game files.
+        /// </summary>
+        public static bool IsGameManagedVideoDest(string normalized)
+        {
+            const string videoRoot = "Client/Saved/Resources/Video/";
+            return !String.IsNullOrEmpty(normalized) &&
+                normalized.StartsWith(videoRoot, StringComparison.OrdinalIgnoreCase);
         }
 
         public static string NormalizeDest(string dest)

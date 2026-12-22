@@ -59,6 +59,10 @@ namespace WuWaSwitch
             _tray.Text = "WuWa Switch · 双击恢复 · 右键退出";
             _tray.ContextMenuStrip = _menu;
             _tray.DoubleClick += delegate { RestoreOwner(); };
+            _tray.MouseClick += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) RestoreOwner();
+            };
             _timer.Interval = 55;
             _timer.Tick += OnTick;
             _timer.Start();
@@ -85,9 +89,9 @@ namespace WuWaSwitch
             get { CreateParams cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; }
         }
 
+        /// <summary>Shows the resident system-tray icon. The floating panel is never displayed.</summary>
         public void ShowDock()
         {
-            // Only the tray icon is shown; the old floating panel is intentionally gone.
             _tray.Visible = true;
         }
 
@@ -97,8 +101,8 @@ namespace WuWaSwitch
             _restoring = true;
             try
             {
-                Hide();
-                _tray.Visible = false;
+                // Keep the tray icon resident even while the main window is visible.
+                _tray.Visible = true;
                 _owner.RestoreFromBackground();
             }
             finally { _restoring = false; }

@@ -15,7 +15,7 @@ try {
     & $csc @common /target:exe /out:build\WuWaCli.exe /r:System.Core.dll /r:System.Security.dll /r:System.Web.Extensions.dll src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\WebDav.cs src\Cli.cs
     if ($LASTEXITCODE -ne 0) { throw 'CLI compilation failed' }
 
-    & $csc @common /target:exe /out:build\WuWaSwitch.Tests.exe /r:System.Core.dll /r:System.Security.dll /r:System.Web.Extensions.dll src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\WebDav.cs tests\Tests.cs tests\GachaTests.cs tests\AccountTests.cs tests\SettingsTests.cs tests\ResourcePackTests.cs tests\IncrementalApplyTests.cs tests\TierCleanupTests.cs tests\WebDavTests.cs
+    & $csc @common /target:exe /out:build\WuWaSwitch.Tests.exe /r:System.Core.dll /r:System.Security.dll /r:System.Web.Extensions.dll /r:System.Drawing.dll src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\WebDav.cs src\BackgroundAnimation.cs src\BackgroundMedia.cs tests\Tests.cs tests\GachaTests.cs tests\AccountTests.cs tests\SettingsTests.cs tests\ResourcePackTests.cs tests\IncrementalApplyTests.cs tests\TierCleanupTests.cs tests\WebDavTests.cs tests\BackgroundTests.cs
     if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
 
     & $csc @common /target:winexe /win32icon:assets\app.ico /win32manifest:src\app.manifest `
@@ -26,7 +26,7 @@ try {
         /resource:assets\account-icons\battlepass.png,WuWaSwitch.account.battlepass.png `
         /resource:assets\bg\official-bg.bin,WuWaSwitch.bg.frames `
         /out:build\WuWaSwitch.exe /r:System.dll /r:System.Core.dll /r:System.Security.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll `
-        src\AssemblyInfo.cs src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\WebDav.cs src\Program.cs src\ModernDialog.cs src\BackgroundAnimation.cs src\PredownloadUi.cs src\GameUpdate.cs src\GachaUi.cs src\WebDavUi.cs src\AccountUi.cs src\SettingsUi.cs src\TierCleanupUi.cs src\DockUi.cs
+        src\AssemblyInfo.cs src\Core.cs src\Gacha.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\WebDav.cs src\Program.cs src\ModernDialog.cs src\BackgroundAnimation.cs src\BackgroundMedia.cs src\PredownloadUi.cs src\GameUpdate.cs src\GachaUi.cs src\WebDavUi.cs src\AccountUi.cs src\SettingsUi.cs src\TierCleanupUi.cs src\DockUi.cs
     if ($LASTEXITCODE -ne 0) { throw 'UI compilation failed' }
 
     & build\WuWaSwitch.Tests.exe

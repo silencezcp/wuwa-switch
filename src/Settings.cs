@@ -285,30 +285,14 @@ namespace WuWaSwitch
 
         public static string CanonicalLauncher(string text)
         {
-            return Native.ResolveFinalPath(CleanInput(text));
+            return Path.GetFullPath(CleanInput(text));
         }
 
-        public static string CanonicalClient(Region region, string clientText, string canonicalLauncherDir, ManagerOptions options)
+        public static string CanonicalClient(string clientText)
         {
-            string raw = Path.GetFullPath(CleanInput(clientText));
-            string final = Native.ResolveFinalPath(raw);
-            // Both official launchers intentionally keep a sibling junction named
-            // "Wuthering Waves Game". These junctions point at the *active* snapshot,
-            // so resolving both blindly makes the China and Global entries look identical.
-            // Recognize the region's own launcher junction and map it back to that region's
-            // real managed snapshot instead.
-            string launcherChild = Path.GetFullPath(Path.Combine(canonicalLauncherDir, "Wuthering Waves Game"));
-            if (PathEquals(raw, launcherChild) && !PathEquals(raw, final))
-            {
-                string managed = Path.GetFullPath(Path.Combine(options.AppRoot, "library", Regions.Key(region), "game"));
-                if (Directory.Exists(managed)) return Native.ResolveFinalPath(managed);
-            }
-            return final;
-        }
-
-        private static bool PathEquals(string a, string b)
-        {
-            return String.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+            // Use exactly the folder the user entered (only expanded/normalized as a path).
+            // No launcher-link remapping and no following junctions to another snapshot.
+            return Path.GetFullPath(CleanInput(clientText));
         }
     }
 }

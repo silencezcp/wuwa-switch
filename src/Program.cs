@@ -234,6 +234,10 @@ namespace WuWaSwitch
         private readonly Icon _windowIcon;
         private BackgroundAnimation _bgAnim;
         private bool _bgAnimTried;
+        private readonly object _bgSync = new object();
+        private OfficialIndex _bgPendingIndex;
+        private bool _bgWorkerRunning;
+        private volatile bool _bgStop;
         private readonly Bitmap _iconEnergy;
         private readonly Bitmap _iconLiveness;
         private readonly Bitmap _iconStore;
@@ -417,7 +421,38 @@ namespace WuWaSwitch
                     string tier = ResourceTierScanner.NormalizeTier(value);
                     if (tier != null && TierAvailable(region, tier)) return tier;
                 }
+            // Nothing passed verification: still point at the user's selected/installed tier
+            // instead of pretending UHD, so cards, version checks and launch errors stay accurate.
+            string fallback = ResourceTierScanner.NormalizeTier(chosen);
+            if (fallback != null) return fallback;
+            if (preferred != null) return preferred;
+            if (info != null && info.InstalledTiers != null)
+                foreach (string value in info.InstalledTiers)
+                {
+                    fallback = ResourceTierScanner.NormalizeTier(value);
+                    if (fallback != null) return fallback;
+                }
             return "uhd";
+        }
+
+        // Version checks follow the tier actually installed in the client (config/scan).
+        // Using GetLaunchTier here used to fall back to UHD when HD had unverified files,
+        // reporting "未登记" and offering an update even though HD 4.0.0 was installed.
+        private string GetVersionTier(Srv region)
+        {
+            RegionSnapshotInfo info = _status != null ? _status.For(region) : null;
+            if (info != null)
+            {
+                string preferred = ResourceTierScanner.NormalizeTier(info.ResourceTier);
+                if (preferred != null) return preferred;
+                if (info.InstalledTiers != null)
+                    foreach (string value in info.InstalledTiers)
+                    {
+                        string tier = ResourceTierScanner.NormalizeTier(value);
+                        if (tier != null) return tier;
+                    }
+            }
+            return GetLaunchTier(region);
         }
 
         private void SaveLaunchTierPreferences()
@@ -800,12 +835,22 @@ namespace WuWaSwitch
             using (GraphicsPath path = Draw.RoundRect(0f, 0f, ClientSize.Width, ClientSize.Height, 26f * _scale))
                 this.Region = new System.Drawing.Region(path);
             _lastFrame = _clock.Elapsed.TotalSeconds;
+            ShowResidentTray();
             StartHomeAccountRefresh();
             StartIntegrityCheck();
         }
 
+        /// <summary>Creates the tray icon at startup so it stays resident for the whole session.</summary>
+        private void ShowResidentTray()
+        {
+            if (_backgroundDock == null || _backgroundDock.IsDisposed)
+                _backgroundDock = new BackgroundDock(this);
+            _backgroundDock.ShowDock();
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            _bgStop = true;
             _timer.Stop();
             _timer.Dispose();
             if (_bgAnim != null)
@@ -1254,16 +1299,92 @@ namespace WuWaSwitch
         }
 
 
-        /// <summary>Loads the official launcher animated background on first use; falls back to procedural glows if absent.</summary>
+        /// <summary>Loads the cached official background (if already auto-updated) or the built-in pack; falls back to procedural glows if absent.</summary>
         private BackgroundAnimation EnsureBackgroundAnimation()
         {
             if (!_bgAnimTried)
             {
                 _bgAnimTried = true;
-                try { _bgAnim = BackgroundAnimation.TryLoad(Assembly.GetExecutingAssembly(), "WuWaSwitch.bg.frames"); }
+                try
+                {
+                    string cached = BackgroundAutoUpdater.PackPath(_manager.Options);
+                    if (File.Exists(cached)) _bgAnim = BackgroundAnimation.TryLoadFile(cached);
+                }
                 catch { _bgAnim = null; }
+                if (_bgAnim == null)
+                {
+                    try { _bgAnim = BackgroundAnimation.TryLoad(Assembly.GetExecutingAssembly(), "WuWaSwitch.bg.frames"); }
+                    catch { _bgAnim = null; }
+                }
             }
             return _bgAnim;
+        }
+
+        /// <summary>Follows the official background feed in the background so new versions switch automatically.</summary>
+        private void QueueBackgroundRefresh(OfficialIndex index)
+        {
+            if (index == null || String.IsNullOrEmpty(index.BackgroundFunctionCode) ||
+                String.IsNullOrEmpty(index.ConfigUrl) || _bgStop) return;
+            lock (_bgSync)
+            {
+                _bgPendingIndex = index;
+                if (_bgWorkerRunning) return;
+                _bgWorkerRunning = true;
+            }
+            Thread worker = new Thread(delegate()
+            {
+                while (true)
+                {
+                    OfficialIndex pending;
+                    lock (_bgSync)
+                    {
+                        pending = _bgPendingIndex;
+                        _bgPendingIndex = null;
+                        if (pending == null || _bgStop) { _bgWorkerRunning = false; return; }
+                    }
+                    try
+                    {
+                        BackgroundUpdateResult result = BackgroundAutoUpdater.Refresh(_manager.Options, pending,
+                            delegate(string message) { _manager.Log("BG " + message); });
+                        if (result == null || !result.Changed) continue;
+                        BackgroundAnimation next = null;
+                        try
+                        {
+                            if (String.Equals(result.Source, "cache", StringComparison.OrdinalIgnoreCase))
+                                next = BackgroundAnimation.TryLoadFile(BackgroundAutoUpdater.PackPath(_manager.Options));
+                            if (next == null)
+                                next = BackgroundAnimation.TryLoad(Assembly.GetExecutingAssembly(), "WuWaSwitch.bg.frames");
+                        }
+                        catch { next = null; }
+                        if (next != null)
+                        {
+                            try { BeginInvoke(new Action(delegate() { ApplyBackgroundAnimation(next); })); }
+                            catch { next.Dispose(); }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        try { _manager.Log("BG refresh failed: " + ex.Message); } catch { }
+                    }
+                }
+            });
+            worker.IsBackground = true;
+            worker.Name = "WuWaSwitch.BackgroundRefresh";
+            worker.Start();
+        }
+
+        private void ApplyBackgroundAnimation(BackgroundAnimation next)
+        {
+            if (next == null) return;
+            if (IsDisposed || !IsHandleCreated) { next.Dispose(); return; }
+            BackgroundAnimation old = _bgAnim;
+            _bgAnim = next;
+            _bgAnimTried = true;
+            if (old != null && !ReferenceEquals(old, next))
+            {
+                try { old.Dispose(); } catch { }
+            }
+            Invalidate();
         }
 
         /// <summary>Procedural fallback backdrop (used only if the official animated background resource is missing).</summary>
@@ -1313,7 +1434,7 @@ namespace WuWaSwitch
             _lastUpdateCheckUtc = DateTime.UtcNow;
             int seq = ++_updateCheckSeq;
             Srv region = _selected;
-            string tier = GetLaunchTier(region);
+            string tier = GetVersionTier(region);
             bool lastVisible = _predownloadVisible;
             Thread worker = new Thread(delegate()
             {
@@ -1331,6 +1452,7 @@ namespace WuWaSwitch
                     if (String.IsNullOrEmpty(appId)) appId = region == Srv.China ? "10003" : "50004";
                     OfficialChannel channel = OfficialChannelReader.Read(_manager.Options.LauncherDir(region), appId);
                     OfficialIndex index = ResourcePackPlanner.FetchIndex(channel);
+                    QueueBackgroundRefresh(index);
                     PackInfo pre = null;
                     index.PredownloadPacks.TryGetValue(tier, out pre);
                     PackInfo livePack = index.Pack(tier);
@@ -2122,6 +2244,18 @@ namespace WuWaSwitch
             }
         }
 
+        private static string IntegrityState(TierIntegrity report)
+        {
+            if (report == null) return "校验中";
+            if (!report.Checked) return String.IsNullOrEmpty(report.Error) ? "未校验" : "校验失败";
+            if (report.Complete) return "✓完整";
+            List<string> issues = new List<string>();
+            if (report.Missing > 0) issues.Add("缺" + report.Missing + "项");
+            if (report.SizeMismatch > 0) issues.Add("大小不符" + report.SizeMismatch + "项");
+            if (report.Md5Mismatch > 0) issues.Add("MD5不符" + report.Md5Mismatch + "项");
+            return issues.Count == 0 ? "不完整" : String.Join("/", issues.ToArray());
+        }
+
         private void DrawIntegritySummary(Graphics g, RectangleF rect, Srv region, Color accent)
         {
             string[] parts = new string[3];
@@ -2129,9 +2263,7 @@ namespace WuWaSwitch
             {
                 string tier = LaunchTierNames[i];
                 TierIntegrity report = IntegrityFor(region, tier);
-                string state = report == null ? "校验中" :
-                    (!report.Checked ? "未校验" : (report.Complete ? "✓完整" : "缺" + report.Missing + "项"));
-                parts[i] = tier.ToUpperInvariant() + " " + state;
+                parts[i] = tier.ToUpperInvariant() + " " + IntegrityState(report);
             }
             Draw.Text(g, "资源校验  ·  " + String.Join("    ", parts), Fonts.Indicator,
                 Palette.Mix(accent, Palette.TextSoft, 0.45f), rect.X + 30f, rect.Top + 258f);
@@ -2585,16 +2717,15 @@ namespace WuWaSwitch
             get { return AccentA(_selected); }
         }
 
-        /// <summary>X sends the app to the system tray only; no floating panel is shown.</summary>
+        /// <summary>X hides the main window to the tray; the tray icon itself is always resident.</summary>
         private void MinimizeToBackground()
         {
             if (IsDisposed || !IsHandleCreated) return;
             try
             {
-                if (_backgroundDock == null || _backgroundDock.IsDisposed) _backgroundDock = new BackgroundDock(this);
+                ShowResidentTray();
                 if (_predownloadForm != null && !_predownloadForm.IsDisposed) _predownloadForm.Hide();
                 Hide();
-                _backgroundDock.ShowDock();
                 _manager.Log("WINDOW main and gacha minimized to system tray");
             }
             catch (Exception ex)

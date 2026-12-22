@@ -107,9 +107,8 @@ internal static class SettingsTests
             Assert(mapped.SnapshotDir(Region.China) == uhd && mapped.SnapshotDir(Region.Global) == sd, "per-region client folder overrides map to manager snapshot paths");
             Assert(mapped.LauncherChinaDir == root && mapped.LauncherGlobalDir == root, "per-region launcher folder overrides map to manager");
 
-            // Regression: each official launcher has a sibling "Wuthering Waves Game" junction.
-            // Both can temporarily point at the active snapshot, yet choosing the two original
-            // launcher paths must resolve to each region's own managed game data.
+            // Entered client folders are used exactly as typed: no region-aware remapping to
+            // managed snapshots and no resolving of junction targets.
             string aliasApp = Path.Combine(root, "alias-app");
             string aliasCnGame = Path.Combine(aliasApp, "library", "cn", "game");
             string aliasGlGame = Path.Combine(aliasApp, "library", "global", "game");
@@ -124,15 +123,11 @@ internal static class SettingsTests
             Assert(mk1 == 0 && mk2 == 0, "fixture creates two launcher aliases pointing at the active snapshot");
             if (mk1 == 0 && mk2 == 0)
             {
-                ManagerOptions aliasOptions = ManagerOptions.CreateUnconfiguredDefaults();
-                aliasOptions.AppRoot = aliasApp;
-                aliasOptions.LauncherChinaDir = aliasCnLauncher;
-                aliasOptions.LauncherGlobalDir = aliasGlLauncher;
-                string resolvedCn = SettingsPathResolver.CanonicalClient(Region.China, cnLink, aliasCnLauncher, aliasOptions);
-                string resolvedGl = SettingsPathResolver.CanonicalClient(Region.Global, glLink, aliasGlLauncher, aliasOptions);
-                Assert(String.Equals(resolvedCn, aliasCnGame, StringComparison.OrdinalIgnoreCase), "CN launcher alias maps to the real CN snapshot even while pointing at Global");
-                Assert(String.Equals(resolvedGl, aliasGlGame, StringComparison.OrdinalIgnoreCase), "Global launcher alias maps to the real Global snapshot");
-                Assert(!String.Equals(resolvedCn, resolvedGl, StringComparison.OrdinalIgnoreCase), "two original launcher paths no longer collide after region-aware normalization");
+                string resolvedCn = SettingsPathResolver.CanonicalClient(cnLink);
+                string resolvedGl = SettingsPathResolver.CanonicalClient(glLink);
+                Assert(String.Equals(resolvedCn, Path.GetFullPath(cnLink), StringComparison.OrdinalIgnoreCase), "entered CN client path is used as-is without remapping to managed library data");
+                Assert(String.Equals(resolvedGl, Path.GetFullPath(glLink), StringComparison.OrdinalIgnoreCase), "entered Global client path is used as-is without following the junction");
+                Assert(!String.Equals(resolvedCn, resolvedGl, StringComparison.OrdinalIgnoreCase), "two entered launcher paths stay distinct as typed");
             }
 
             // Regression: after RestoreLegacy (or a direct install), the launcher siblings

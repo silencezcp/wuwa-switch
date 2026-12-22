@@ -114,8 +114,8 @@ WuWaCli resources status|verify|plan|download|predownload|apply|update|delete [�
 | 子命令 | 作用 |
 | --- | --- |
 | `status` | 显示配置来源、index、CDN、官方档位，以及 UHD/HD/SD 的官方版本、体积、本地版本、是否已安装 |
-| `verify` | 按官方清单**逐档逐项**校验完整性（存在、大小），不下载、不写游戏目录 |
-| `plan` | 只生成下载计划并打印，不下载、不写游戏目录 |
+| `verify` | 按官方清单**逐档逐项**校验完整性（存在、大小），不下载、不写游戏目录；游戏自行管理的 `Client/Saved/Resources/Video/` 视频条目不计入 |
+| `plan` | 只生成下载计划并打印，不下载、不写游戏目录（跳过由游戏/官方启动器维护的视频条目） |
 | `download` | 按计划下载缺失项；`--dry-run` 时只打印不写文件 |
 | `predownload` | 把下一大版本的分包缓存到游戏本体 `launcherDownload/<分包>/<版本>`（官方同款路径） |
 | `apply` | 用 `hpatchz.exe` 应用分组差分、逐文件校验官方 MD5、删除旧文件、登记新版本 |

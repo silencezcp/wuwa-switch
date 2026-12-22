@@ -158,24 +158,15 @@ namespace WuWaSwitch
 
         private void Rescan()
         {
-            _scanCn = ScanForRegion(WuWaSwitch.Region.China, _cnClient.Text, _cnLauncher.Text);
-            _scanGl = ScanForRegion(WuWaSwitch.Region.Global, _glClient.Text, _glLauncher.Text);
+            _scanCn = ScanForRegion(_cnClient.Text);
+            _scanGl = ScanForRegion(_glClient.Text);
             Invalidate();
         }
 
-        private static ResourceScanInfo ScanForRegion(WuWaSwitch.Region region, string clientText, string launcherText)
+        private static ResourceScanInfo ScanForRegion(string clientText)
         {
-            try
-            {
-                ManagerOptions options = ManagerOptions.CreateUnconfiguredDefaults();
-                string launcher = SettingsPathResolver.CanonicalLauncher(launcherText);
-                string canonical = SettingsPathResolver.CanonicalClient(region, clientText, launcher, options);
-                return ResourceTierScanner.Scan(canonical);
-            }
-            catch
-            {
-                return ResourceTierScanner.Scan(CleanPath(clientText));
-            }
+            try { return ResourceTierScanner.Scan(SettingsPathResolver.CanonicalClient(clientText)); }
+            catch { return ResourceTierScanner.Scan(CleanPath(clientText)); }
         }
 
         private void OnTick(object sender, EventArgs e)
@@ -446,11 +437,10 @@ namespace WuWaSwitch
                 string rawGlClient = SettingsPathResolver.CleanInput(_glClient.Text);
                 if (String.Equals(Path.GetFullPath(rawCnClient).TrimEnd('\\'), Path.GetFullPath(rawGlClient).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                     throw new SwitchException("国服客户端文件夹与国际服客户端文件夹不能填写同一个路径。");
-                ManagerOptions baseOptions = ManagerOptions.CreateUnconfiguredDefaults();
                 desired.ChinaLauncherDir = SettingsPathResolver.CanonicalLauncher(_cnLauncher.Text);
                 desired.GlobalLauncherDir = SettingsPathResolver.CanonicalLauncher(_glLauncher.Text);
-                desired.ChinaClientDir = SettingsPathResolver.CanonicalClient(WuWaSwitch.Region.China, rawCnClient, desired.ChinaLauncherDir, baseOptions);
-                desired.GlobalClientDir = SettingsPathResolver.CanonicalClient(WuWaSwitch.Region.Global, rawGlClient, desired.GlobalLauncherDir, baseOptions);
+                desired.ChinaClientDir = SettingsPathResolver.CanonicalClient(rawCnClient);
+                desired.GlobalClientDir = SettingsPathResolver.CanonicalClient(rawGlClient);
                 if (String.Equals(desired.ChinaClientDir, desired.GlobalClientDir, StringComparison.OrdinalIgnoreCase))
                     throw new SwitchException("两个客户端文件夹实际指向同一份游戏数据；请为两个区服分别选择各自的客户端。");
                 CheckClient(desired.ChinaClientDir, "国服");
