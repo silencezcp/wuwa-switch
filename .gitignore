@@ -8,3 +8,5 @@
 Thumbs.db
 Desktop.ini
 *.miora
+.preview_before/
+utilities-ledger/

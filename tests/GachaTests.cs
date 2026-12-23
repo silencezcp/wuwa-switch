@@ -262,6 +262,88 @@ internal static class GachaTests
         finally { Cleanup(dir); Cleanup(dir2); }
     }
 
+    private static GachaRecord InsightRecord(string pool, long id, int quality, string type, string name, string time)
+    {
+        return new GachaRecord { PoolId = pool, PoolName = GachaPools.ApiName(Int32.Parse(pool)), ResourceId = id, Quality = quality, ResourceType = type, Name = name, Count = 1, Time = time };
+    }
+
+    private static void TestInsightsAndIcons()
+    {
+        GachaAccount account = new GachaAccount();
+        account.Uid = "123456789";
+        account.Region = "cn";
+        int minute = 0;
+        Action<string, long, int, string, string> add = delegate(string pool, long id, int quality, string type, string name)
+        {
+            minute++;
+            account.Records.Add(InsightRecord(pool, id, quality, type, name, "2026-11-01 " + (minute / 60).ToString("00") + ":" + (minute % 60).ToString("00") + ":00"));
+        };
+        for (int i = 0; i < 10; i++) add("1", 21010001, 3, "武器", "低星武器");
+        add("1", 1311, 5, "角色", "心");
+        for (int i = 0; i < 5; i++) add("1", 21010001, 3, "武器", "低星武器");
+        add("1", 1301, 5, "角色", "卡卡罗");
+        for (int i = 0; i < 2; i++) add("1", 21010001, 3, "武器", "低星武器");
+        add("1", 1311, 5, "角色", "心");
+        for (int i = 0; i < 8; i++) add("2", 21010002, 3, "武器", "低星武器");
+        add("2", 21050116, 5, "武器", "玉阙玄华");
+        for (int i = 0; i < 3; i++) add("3", 21010003, 3, "武器", "低星武器");
+        add("3", 1405, 5, "角色", "鉴心");
+        add("3", 1405, 5, "角色", "鉴心");
+
+        GachaInsights ins = GachaInsights.Compute(account);
+        int[] expectedPity = { 11, 6, 3, 9, 4, 1 };
+        bool pityOk = ins.FiveStarPulls.Count == expectedPity.Length;
+        for (int i = 0; pityOk && i < expectedPity.Length; i++) pityOk = ins.FiveStarPulls[i].Pity == expectedPity[i];
+        Assert(pityOk && Math.Abs(ins.AveragePity - 34.0 / 6.0) < 0.001 && ins.MinPity == 1 && ins.MaxPity == 11,
+            "per-pool pity counters reset on five stars and stay independent");
+        Assert(ins.FiveStarPulls.Count == 6 && !ins.FiveStarPulls[0].IsLoss && ins.FiveStarPulls[0].IsUp &&
+            ins.FiveStarPulls[1].IsLoss && ins.FiveStarPulls[2].IsUp && !ins.FiveStarPulls[3].IsLoss && ins.FiveStarPulls[3].IsUp &&
+            !ins.FiveStarPulls[4].IsUp && !ins.FiveStarPulls[4].IsLoss, "event UP and standard loss flags follow pool category");
+        Assert(ins.Up5050Count == 1 && ins.LossCount == 1 && Math.Abs(ins.UpRatePercent - 50.0) < 0.001 && ins.UpCount == 3,
+            "guaranteed five star after a loss is excluded from 50/50 win rate");
+        Assert(Math.Abs(ins.AverageUpCharacterPulls - 7.0) < 0.001 && Math.Abs(ins.AverageUpWeaponPulls - 9.0) < 0.001,
+            "UP character and weapon average pity computed separately");
+        Assert(ins.Owned.Count == 4 && ins.OwnedCharacters == 3 && ins.OwnedWeapons == 1 &&
+            ins.Owned.Any(o => o.Name == "心" && o.Count == 2) && ins.Owned.Any(o => o.Name == "鉴心" && o.Count == 2),
+            "owned five-star characters and weapons aggregate duplicate copies");
+        Assert(ins.Latest != null && ins.Latest.Record.Name == "鉴心" && ins.RankTitle == "万里挑一至尊欧皇",
+            "latest five star and omen rank derived from average pity");
+        Assert(ins.LatestPoolId == 3 && ins.LatestPity == 0 && ins.CurrentPity.Count == 0,
+            "latest record pool and current pad pity reset when the newest record is a five star");
+        GachaAccount padAccount = new GachaAccount();
+        padAccount.Uid = "123456780";
+        padAccount.Records.Add(InsightRecord("1", 21010001, 3, "武器", "低星武器", "2026-11-01 00:00:01"));
+        padAccount.Records.Add(InsightRecord("1", 1311, 5, "角色", "心", "2026-11-01 00:00:02"));
+        for (int i = 0; i < 4; i++) padAccount.Records.Add(InsightRecord("1", 21010001, 3, "武器", "低星武器", "2026-11-01 00:01:0" + i));
+        padAccount.Records.Add(InsightRecord("2", 21010002, 3, "武器", "低星武器", "2026-11-01 00:02:00"));
+        GachaInsights padIns = GachaInsights.Compute(padAccount);
+        Assert(padIns.LatestPoolId == 2 && padIns.LatestPity == 1 && padIns.CurrentPity.Count == 2 &&
+            padIns.CurrentPity[1] == 4 && padIns.CurrentPity[2] == 1,
+            "current pad pity tracks the newest record pool and each pool's unspent pulls independently");
+        GachaPoolPad padAll = padIns.PadForCategory(GachaInsights.CategoryAll);
+        GachaPoolPad padChar = padIns.PadForCategory(GachaInsights.CategoryEventCharacter);
+        GachaPoolPad padWeapon = padIns.PadForCategory(GachaInsights.CategoryEventWeapon);
+        Assert(padAll.PoolId == 2 && padAll.Pulls == 1 && padChar.PoolId == 1 && padChar.Pulls == 4 &&
+            padWeapon.PoolId == 2 && padWeapon.Pulls == 1 &&
+            padIns.PadForCategory(GachaInsights.CategoryPermanent) == null && padIns.PadForCategory(GachaInsights.CategoryOther) == null,
+            "pad lookup resolves each history category to its most recent pool with unspent pity");
+        Assert(ins.PadForCategory(GachaInsights.CategoryAll).PoolId == 3 && ins.PadForCategory(GachaInsights.CategoryAll).Pulls == 0 &&
+            ins.PadForCategory(GachaInsights.CategoryPermanent).PoolId == 3 && ins.PadForCategory(GachaInsights.CategoryOther) == null,
+            "pad lookup falls back to the newest pool in the category when all pads were reset by a five star");
+        Assert(GachaInsights.IsStandardName("卡卡罗") && GachaInsights.IsStandardName("停驻之烟") &&
+            !GachaInsights.IsStandardName("心") && !GachaInsights.IsStandardName("玉阙玄华"),
+            "standard roster classification covers characters and weapons");
+
+        Assert(GachaIcons.Count == 194 && GachaIcons.CharacterCount == 67 && GachaIcons.WeaponCount == 127,
+            "embedded gacha icon pack loads every wiki character and weapon");
+        Assert(GachaIcons.ResolveName("卡提希婭", "角色") == "卡提希娅" &&
+            GachaIcons.ResolveName("漂泊者·导电", "角色") == "漂泊者-女-导电",
+            "icon lookup handles traditional characters and Rover element aliases");
+        Assert(GachaIcons.Get("露西", "角色") != null && GachaIcons.Get("千古洑流", "武器") != null &&
+            GachaIcons.Get("不存在的角色", "角色") == null,
+            "cached artwork decodes for known record names and returns null for unknown names");
+    }
+
     public static int Run()
     {
         Console.WriteLine("Gacha archive tests");
@@ -272,6 +354,7 @@ internal static class GachaTests
             TestSyncPersistenceAndDedupe();
             TestErrorsAndPartialSync();
             TestImportExportInteroperability();
+            TestInsightsAndIcons();
         }
         catch (Exception ex)
         {

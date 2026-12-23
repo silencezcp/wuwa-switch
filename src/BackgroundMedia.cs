@@ -37,10 +37,10 @@ namespace WuWaSwitch
 
     public static class BackgroundMedia
     {
-        public const int FrameRate = 8;
-        public const int FrameWidth = 896;
-        public const int FrameHeight = 532;
-        public const int DefaultJpegQuality = 76;
+        public const int FrameRate = 12;
+        public const int FrameWidth = 2048;
+        public const int FrameHeight = 1216;
+        public const int DefaultJpegQuality = 95;
         // MD5 of the official video embedded in assets/bg/official-bg.bin; lets the updater
         // skip a redundant conversion when the built-in animation is already the latest one.
         public const string EmbeddedSourceMd5 = "3d4d196eacf4faf33040f148e656914e";

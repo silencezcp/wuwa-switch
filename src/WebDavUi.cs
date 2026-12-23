@@ -27,8 +27,8 @@ namespace WuWaSwitch
         private const int WM_NCLBUTTONDOWN = 0xA1;
         private const int HTCAPTION = 0x2;
 
-        private const float DesignW = 700f;
-        private const float DesignH = 664f;
+        private const float DesignW = 1280f;
+        private const float DesignH = 760f;
 
         private const string CredentialNote =
             "坚果云：账户信息 → 设置 → 第三方应用管理 → 添加应用密码；密码经 DPAPI 加密保存在本机，不会明文写入。";
@@ -38,8 +38,8 @@ namespace WuWaSwitch
         private static readonly string[] FieldLabels = { "服务器地址", "远端目录", "账号（邮箱）", "应用密码" };
         private static readonly string[] FieldHints = { "https://dav.jianguoyun.com/dav/", "wuwa-gacha", "注册邮箱", "第三方应用密码（不是登录密码）" };
         private static readonly string[] ButtonLabels = { "测试连接", "立即同步", "从远端恢复", "关闭" };
-        private static readonly float[] ButtonX = { 48f, 190f, 332f, 552f };
-        private static readonly float[] ButtonW = { 132f, 132f, 152f, 100f };
+        private static readonly float[] ButtonX = { 56f, 228f, 400f, 592f };
+        private static readonly float[] ButtonW = { 160f, 160f, 180f, 120f };
 
         private readonly GachaService _service;
         private readonly string _gachaRoot;
@@ -103,13 +103,13 @@ namespace WuWaSwitch
             _w = S(DesignW);
             _h = S(DesignH);
 
-            _fontTitle = MakeFont(21f, FontStyle.Bold, _scale);
-            _fontSub = MakeFont(10.8f, FontStyle.Regular, _scale);
-            _fontLabel = MakeFont(12.5f, FontStyle.Regular, _scale);
-            _fontInput = MakeFont(13f, FontStyle.Regular, _scale);
-            _fontButton = MakeFont(12.5f, FontStyle.Bold, _scale);
-            _fontNote = MakeFont(10.8f, FontStyle.Regular, _scale);
-            _fontStatus = MakeFont(12f, FontStyle.Regular, _scale);
+            _fontTitle = MakeFont(24f, FontStyle.Bold, _scale);
+            _fontSub = MakeFont(11.5f, FontStyle.Regular, _scale);
+            _fontLabel = MakeFont(13f, FontStyle.Regular, _scale);
+            _fontInput = MakeFont(14f, FontStyle.Regular, _scale);
+            _fontButton = MakeFont(13.5f, FontStyle.Bold, _scale);
+            _fontNote = MakeFont(11.5f, FontStyle.Regular, _scale);
+            _fontStatus = MakeFont(13.5f, FontStyle.Regular, _scale);
 
             Text = "抽卡云同步 · WebDAV";
             FormBorderStyle = FormBorderStyle.None;
@@ -155,8 +155,8 @@ namespace WuWaSwitch
             box.ForeColor = Palette.Text;
             box.Font = _fontInput;
             box.AutoSize = false;
-            box.Location = new Point((int)Math.Round(field.X + S(14f)), (int)Math.Round(field.Y + S(7f)));
-            box.Size = new Size((int)Math.Round(field.Width - S(28f)), (int)Math.Round(S(26f)));
+            box.Location = new Point((int)Math.Round(field.X + S(16f)), (int)Math.Round(field.Y + S(8f)));
+            box.Size = new Size((int)Math.Round(field.Width - S(32f)), (int)Math.Round(S(28f)));
             box.Text = text ?? "";
             box.UseSystemPasswordChar = password;
             box.TabIndex = index;
@@ -214,37 +214,37 @@ namespace WuWaSwitch
 
         private RectangleF CloseRect()
         {
-            return new RectangleF(_w - S(46f), S(16f), S(28f), S(28f));
+            return new RectangleF(_w - S(60f), S(24f), S(34f), S(34f));
         }
 
         private RectangleF FieldRect(int index)
         {
-            return new RectangleF(S(48f), S(140f + index * 78f), S(604f), S(40f));
+            return new RectangleF(S(56f), S(140f + index * 90f), S(1168f), S(44f));
         }
 
         private RectangleF ButtonRect(int index)
         {
-            return new RectangleF(S(ButtonX[index]), S(516f), S(ButtonW[index]), S(44f));
+            return new RectangleF(S(ButtonX[index]), S(568f), S(ButtonW[index]), S(46f));
         }
 
         private RectangleF CheckRect()
         {
-            return new RectangleF(S(48f), S(438f), S(18f), S(18f));
+            return new RectangleF(S(56f), S(486f), S(20f), S(20f));
         }
 
         private RectangleF CheckRowRect()
         {
-            return new RectangleF(S(44f), S(430f), S(376f), S(32f));
+            return new RectangleF(S(52f), S(478f), S(420f), S(34f));
         }
 
         private RectangleF NoteRect()
         {
-            return new RectangleF(S(48f), S(467f), S(604f), S(34f));
+            return new RectangleF(S(56f), S(522f), S(1168f), S(28f));
         }
 
         private RectangleF StatusPanelRect()
         {
-            return new RectangleF(S(48f), S(578f), S(604f), S(64f));
+            return new RectangleF(S(56f), S(644f), S(1168f), S(72f));
         }
 
         private Color ButtonAccent(int index)
@@ -550,15 +550,15 @@ namespace WuWaSwitch
             Draw.StrokeRounded(g, new RectangleF(0.6f, 0.6f, _w - 1.2f, _h - 1.2f), S(20f), Palette.Alpha(Accent, 96), 1.1f);
 
             // Header badge + title.
-            RectangleF badge = new RectangleF(S(48f), S(26f), S(38f), S(38f));
+            RectangleF badge = new RectangleF(S(56f), S(28f), S(46f), S(46f));
             float bx = badge.X + badge.Width / 2f, by = badge.Y + badge.Height / 2f;
-            Draw.FillGlow(g, bx, by, S(34f), Accent, 48);
-            Draw.FillRounded(g, badge, S(19f), Palette.Alpha(Accent, 30));
-            Draw.StrokeRounded(g, badge, S(19f), Palette.Alpha(Accent, 150), S(1.15f));
-            DrawSyncGlyph(g, bx, by, S(1f), Palette.Mix(Accent, Color.White, 0.35f));
+            Draw.FillGlow(g, bx, by, S(42f), Accent, 48);
+            Draw.FillRounded(g, badge, S(23f), Palette.Alpha(Accent, 30));
+            Draw.StrokeRounded(g, badge, S(23f), Palette.Alpha(Accent, 150), S(1.15f));
+            DrawSyncGlyph(g, bx, by, S(1.15f), Palette.Mix(Accent, Color.White, 0.35f));
 
-            Draw.Text(g, "抽卡云同步", _fontTitle, Palette.Text, S(98f), S(26f));
-            Draw.Text(g, "GACHA CLOUD SYNC  /  WEBDAV  ·  与你自己的网盘同步", _fontSub, Palette.Muted, S(100f), S(60f));
+            Draw.Text(g, "抽卡云同步", _fontTitle, Palette.Text, S(118f), S(23f));
+            Draw.Text(g, "GACHA CLOUD SYNC  /  WEBDAV  ·  与你自己的网盘同步", _fontSub, Palette.Muted, S(120f), S(62f));
 
             // Top-right close glyph.
             RectangleF close = CloseRect();
@@ -569,53 +569,53 @@ namespace WuWaSwitch
             using (Pen pen = new Pen(cc, S(1.55f)))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
-                g.DrawLine(pen, cx - S(4.6f), cy - S(4.6f), cx + S(4.6f), cy + S(4.6f));
-                g.DrawLine(pen, cx + S(4.6f), cy - S(4.6f), cx - S(4.6f), cy + S(4.6f));
+                g.DrawLine(pen, cx - S(5.4f), cy - S(5.4f), cx + S(5.4f), cy + S(5.4f));
+                g.DrawLine(pen, cx + S(5.4f), cy - S(5.4f), cx - S(5.4f), cy + S(5.4f));
             }
 
             // Fields: label + rounded field box; native TextBoxes sit inside them.
             for (int i = 0; i < 4; i++)
             {
                 Draw.Text(g, FieldLabels[i], _fontLabel, Palette.Mix(Palette.Muted, Palette.Text, 0.35f),
-                    S(50f), S(115f + i * 78f));
+                    S(56f), S(112f + i * 90f));
                 RectangleF field = FieldRect(i);
-                Draw.FillRounded(g, field, S(10f), Field);
+                Draw.FillRounded(g, field, S(12f), Field);
                 bool focused = _focusedField == i && !_previewMode;
                 Color border = focused ? Palette.Alpha(Accent, 175) : Palette.Alpha(Palette.Faint, 86);
-                Draw.StrokeRounded(g, field, S(10f), border, focused ? S(1.3f) : S(1f));
+                Draw.StrokeRounded(g, field, S(12f), border, focused ? S(1.3f) : S(1f));
             }
             if (_previewMode) DrawPreviewInputs(g);
 
             // Auto-sync checkbox row.
             if (_checkHover > 0.01f)
-                Draw.FillRounded(g, CheckRowRect(), S(9f), Palette.Alpha(Accent, (int)(13f + _checkHover * 10f)));
+                Draw.FillRounded(g, CheckRowRect(), S(10f), Palette.Alpha(Accent, (int)(13f + _checkHover * 10f)));
             RectangleF check = CheckRect();
             if (_autoSync)
             {
-                using (GraphicsPath cp = Draw.RoundRect(check, S(5f)))
+                using (GraphicsPath cp = Draw.RoundRect(check, S(6f)))
                 using (LinearGradientBrush fill = new LinearGradientBrush(check,
                     Palette.Alpha(Palette.Mix(Accent, Color.White, 0.10f), 92),
                     Palette.Alpha(Accent2, 66), 45f))
                     g.FillPath(fill, cp);
-                Draw.StrokeRounded(g, check, S(5f), Palette.Alpha(Palette.Mix(Accent, Color.White, 0.20f), 205), S(1.2f));
-                using (Pen tick = new Pen(Palette.Mix(Accent, Color.White, 0.62f), S(2.1f)))
+                Draw.StrokeRounded(g, check, S(6f), Palette.Alpha(Palette.Mix(Accent, Color.White, 0.20f), 205), S(1.2f));
+                using (Pen tick = new Pen(Palette.Mix(Accent, Color.White, 0.62f), S(2.3f)))
                 {
                     tick.StartCap = LineCap.Round; tick.EndCap = LineCap.Round; tick.LineJoin = LineJoin.Round;
                     g.DrawLines(tick, new PointF[]
                     {
-                        new PointF(check.X + S(4.2f), check.Y + S(9.2f)),
-                        new PointF(check.X + S(7.6f), check.Y + S(12.6f)),
-                        new PointF(check.X + S(13.8f), check.Y + S(5.4f))
+                        new PointF(check.X + S(4.7f), check.Y + S(10.2f)),
+                        new PointF(check.X + S(8.4f), check.Y + S(14.0f)),
+                        new PointF(check.X + S(15.3f), check.Y + S(6.0f))
                     });
                 }
             }
             else
             {
-                Draw.FillRounded(g, check, S(5f), Field);
-                Draw.StrokeRounded(g, check, S(5f), Palette.Alpha(Palette.Faint, (int)(130f + _checkHover * 80f)), S(1.15f));
+                Draw.FillRounded(g, check, S(6f), Field);
+                Draw.StrokeRounded(g, check, S(6f), Palette.Alpha(Palette.Faint, (int)(130f + _checkHover * 80f)), S(1.15f));
             }
             Draw.Text(g, "启用自动同步（抽卡数据更新后提示并同步）", _fontLabel,
-                Palette.Mix(Palette.Muted, Palette.Text, 0.38f + _checkHover * 0.22f), S(76f), S(435f));
+                Palette.Mix(Palette.Muted, Palette.Text, 0.38f + _checkHover * 0.22f), S(86f), S(488f));
 
             // Credential storage note.
             using (SolidBrush noteBrush = new SolidBrush(Palette.Muted))
@@ -634,8 +634,8 @@ namespace WuWaSwitch
             Draw.StrokeRounded(g, status, S(14f), Palette.Alpha(Palette.Faint, 72), S(1f));
             Color statusColor = _statusKind == 3 ? Palette.Danger :
                 (_statusKind == 2 ? Palette.Success : (_statusKind == 1 ? Accent : Palette.Muted));
-            float ix = status.X + S(20f), iy = status.Y + status.Height / 2f;
-            float ir = S(6.5f);
+            float ix = status.X + S(24f), iy = status.Y + status.Height / 2f;
+            float ir = S(7.5f);
             if (_statusKind == 1 && _busy)
             {
                 using (Pen ring = new Pen(Palette.Alpha(statusColor, 55), S(1.8f))) g.DrawEllipse(ring, ix - ir, iy - ir, ir * 2f, ir * 2f);
@@ -682,7 +682,7 @@ namespace WuWaSwitch
             using (StringFormat statusFmt = new StringFormat(StringFormat.GenericTypographic))
             {
                 statusFmt.Trimming = StringTrimming.EllipsisCharacter;
-                RectangleF textRect = new RectangleF(status.X + S(36f), status.Y + S(11f), status.Width - S(50f), status.Height - S(22f));
+                RectangleF textRect = new RectangleF(status.X + S(46f), status.Y + S(26f), status.Width - S(66f), S(26f));
                 g.DrawString(_statusText ?? "", _fontStatus, statusBrush, textRect, statusFmt);
             }
         }
@@ -705,7 +705,7 @@ namespace WuWaSwitch
                     shown = FieldHints[i];
                     color = Palette.Muted;
                 }
-                Draw.Text(g, shown, _fontInput, color, field.X + S(16f), field.Y + S(9.5f));
+                Draw.Text(g, shown, _fontInput, color, field.X + S(18f), field.Y + S(11f));
             }
         }
 

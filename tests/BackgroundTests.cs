@@ -88,7 +88,7 @@ internal static class BackgroundTests
                 }
                 anim.Dispose();
             }
-            Assert(drew, "decoded background pack draws frames and cross-fades without external video tools");
+            Assert(drew, "decoded background pack draws crisp opaque frames without external video tools");
             Assert(BackgroundAnimation.TryLoadBytes(Encoding.ASCII.GetBytes("not a background")) == null &&
                 !BackgroundPackCodec.IsValidPack(Encoding.ASCII.GetBytes("WWBG")),
                 "corrupt background packs are rejected safely");
@@ -157,7 +157,7 @@ internal static class BackgroundTests
                 double seconds = (DateTime.UtcNow - started).TotalSeconds;
                 Console.WriteLine("  LIVE BG " + frameCount + " frames, " + BackgroundPackCodec.IsValidPack(live) +
                     ", " + live.Length + " bytes in " + seconds.ToString("0.0") + "s");
-                Assert(BackgroundPackCodec.IsValidPack(live) && frameCount >= 80 && frameCount <= 130 &&
+                Assert(BackgroundPackCodec.IsValidPack(live) && frameCount >= 120 && frameCount <= 200 &&
                     liveAnim != null && liveDraw,
                     "Media Foundation decodes the official H.264 clip into a playable WWBG frame pack");
             }

@@ -354,6 +354,292 @@ namespace WuWaSwitch
         }
     }
 
+    public sealed class GachaOwnedFiveStar
+    {
+        public string Name;
+        public string ResourceType;
+        public long ResourceId;
+        public int Count;
+        public string FirstTime;
+        public string LastTime;
+        internal int Order;
+        public bool IsWeapon { get { return GachaIcons.IsWeapon(ResourceType); } }
+    }
+
+    public sealed class GachaFiveStarPull
+    {
+        public GachaRecord Record;
+        public int PoolId;
+        public int Pity;
+        /// <summary>0 = all, 1 = event character, 2 = event weapon, 3 = permanent, 4 = novice / other.</summary>
+        public int Category;
+        public bool IsLoss;
+        public bool IsUp;
+        public bool IsWeapon { get { return GachaIcons.IsWeapon(Record.ResourceType); } }
+    }
+
+    /// <summary>Current pad (unspent pity) of one pool plus the time of that pool's newest record.</summary>
+    public sealed class GachaPoolPad
+    {
+        public int PoolId;
+        public int Pulls;
+        public string LastTime;
+    }
+
+    /// <summary>
+    /// Derived pull analysis for the archive UI: per-pool pity counters reset on each
+    /// five star, 50/50 loss tracking (a lost 50/50 guarantees the next event five star),
+    /// and owned character / weapon aggregation for the artwork gallery.
+    /// </summary>
+    public sealed class GachaInsights
+    {
+        public const int CategoryAll = 0;
+        public const int CategoryEventCharacter = 1;
+        public const int CategoryEventWeapon = 2;
+        public const int CategoryPermanent = 3;
+        public const int CategoryOther = 4;
+
+        public GachaAccountStats Basic = new GachaAccountStats();
+        public readonly List<GachaFiveStarPull> FiveStarPulls = new List<GachaFiveStarPull>();
+        public readonly List<GachaOwnedFiveStar> Owned = new List<GachaOwnedFiveStar>();
+        /// <summary>Current unspent pity per pool: pulls made since the newest five star in that pool.</summary>
+        public readonly Dictionary<int, int> CurrentPity = new Dictionary<int, int>();
+        /// <summary>Every pool with records, ordered by newest record first (ties: larger pad first).</summary>
+        public readonly List<GachaPoolPad> PoolPads = new List<GachaPoolPad>();
+        /// <summary>Pool of the newest record (any quality); 0 when the account has no records.</summary>
+        public int LatestPoolId;
+        /// <summary>Current pity of the newest record's pool (0 when that record is itself a five star).</summary>
+        public int LatestPity;
+        public double AveragePity;
+        public int MinPity;
+        public int MaxPity;
+        public int UpCount;
+        public int LossCount;
+        public int Up5050Count;
+        /// <summary>50/50 win rate percent; -1 when no 50/50 attempts can be identified.</summary>
+        public double UpRatePercent = -1;
+        public double AverageUpCharacterPulls = -1;
+        public double AverageUpWeaponPulls = -1;
+        public string RankTitle = "尚未出金";
+
+        public GachaFiveStarPull Latest { get { return FiveStarPulls.Count == 0 ? null : FiveStarPulls[FiveStarPulls.Count - 1]; } }
+        public int OwnedCharacters { get { return Owned.Count(o => !o.IsWeapon); } }
+        public int OwnedWeapons { get { return Owned.Count(o => o.IsWeapon); } }
+
+        /// <summary>
+        /// Pick the pool whose current pad represents a history category tab: the most recently
+        /// pulled pool in that category that still has unspent pity, falling back to the newest pool.
+        /// CategoryAll considers every pool. Returns null when the category has no records.
+        /// </summary>
+        public GachaPoolPad PadForCategory(int category)
+        {
+            GachaPoolPad fallback = null;
+            foreach (GachaPoolPad pad in PoolPads)
+            {
+                if (category != CategoryAll && CategoryOf(pad.PoolId) != category) continue;
+                if (fallback == null) fallback = pad;
+                if (pad.Pulls > 0) return pad;
+            }
+            return fallback;
+        }
+
+        private static readonly HashSet<string> StandardCharacters = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "卡卡罗", "鉴心", "安可", "维里奈", "凌阳"
+        };
+        private static readonly HashSet<string> StandardWeapons = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "千古洑流", "停驻之烟", "浩境粼光", "擎渊怒涛", "漪澜浮录"
+        };
+
+        public static bool IsStandardName(string name)
+        {
+            string key = NameKey(name);
+            return StandardCharacters.Contains(key) || StandardWeapons.Contains(key);
+        }
+
+        private static string NameKey(string name)
+        {
+            if (String.IsNullOrEmpty(name)) return "";
+            StringBuilder text = new StringBuilder(name.Length);
+            foreach (char raw in name.Trim())
+            {
+                char ch = raw;
+                switch (ch)
+                {
+                    case '羅': ch = '罗'; break;
+                    case '鑒': ch = '鉴'; break;
+                    case '維': ch = '维'; break;
+                    case '淵': ch = '渊'; break;
+                    case '濤': ch = '涛'; break;
+                    case '錄': ch = '录'; break;
+                    case '駐': ch = '驻'; break;
+                    case '煙': ch = '烟'; break;
+                }
+                if (Char.IsWhiteSpace(ch) || ch == '·' || ch == '•' || ch == '・' || ch == '-' || ch == '_' ||
+                    ch == '「' || ch == '」' || ch == '『' || ch == '』')
+                    continue;
+                text.Append(ch);
+            }
+            return text.ToString();
+        }
+
+        /// <summary>Maps a pool id to the filter tabs used by the archive (all/role/weapon/permanent/other).</summary>
+        public static int CategoryOf(int poolId)
+        {
+            switch (poolId)
+            {
+                case 1: case 8: case 10: case 12: return CategoryEventCharacter;
+                case 2: case 9: case 11: case 13: return CategoryEventWeapon;
+                case 3: case 4: return CategoryPermanent;
+                case 5: case 6: case 7: return CategoryOther;
+                default: return CategoryOther;
+            }
+        }
+
+        public static GachaInsights Compute(GachaAccount account)
+        {
+            GachaInsights insights = new GachaInsights();
+            insights.Basic = GachaAccountStats.Compute(account);
+            if (account == null) return insights;
+
+            Dictionary<int, int> pity = new Dictionary<int, int>();
+            Dictionary<int, string> lastTime = new Dictionary<int, string>();
+            Dictionary<int, bool> guaranteed = new Dictionary<int, bool>();
+            Dictionary<string, GachaOwnedFiveStar> owned = new Dictionary<string, GachaOwnedFiveStar>(StringComparer.Ordinal);
+            int ownedOrder = 0;
+            int latestPool = 0;
+            List<GachaOwnedFiveStar> ownedOrderList = new List<GachaOwnedFiveStar>();
+
+            IEnumerable<GachaRecord> ordered = account.Records
+                .OrderBy(r => r.Time, StringComparer.Ordinal)
+                .ThenBy(r => { int p; return Int32.TryParse(r.PoolId, out p) ? p : 99; })
+                .ThenBy(r => r.Occurrence)
+                .ThenBy(r => r.ResourceId);
+            foreach (GachaRecord record in ordered)
+            {
+                int pool;
+                if (!Int32.TryParse(record.PoolId, out pool)) pool = 0;
+                int count = Math.Max(1, record.Count);
+                int current;
+                pity.TryGetValue(pool, out current);
+                current += count;
+                pity[pool] = current;
+                lastTime[pool] = record.Time ?? "";
+                latestPool = pool;
+                if (record.Quality != 5) continue;
+
+                GachaFiveStarPull pull = new GachaFiveStarPull();
+                pull.Record = record;
+                pull.PoolId = pool;
+                pull.Pity = current;
+                pull.Category = CategoryOf(pool);
+                bool standard = IsStandardName(record.Name);
+                bool eventPool = pull.Category == CategoryEventCharacter || pull.Category == CategoryEventWeapon;
+                pull.IsLoss = pull.Category == CategoryEventCharacter && standard;
+                pull.IsUp = eventPool && !standard;
+                if (eventPool)
+                {
+                    // Only character event banners use the 50/50 rule; weapon event
+                    // banners guarantee the featured weapon and never count as a loss.
+                    if (pull.Category == CategoryEventCharacter)
+                    {
+                        bool wasGuaranteed;
+                        guaranteed.TryGetValue(pool, out wasGuaranteed);
+                        if (wasGuaranteed)
+                        {
+                            guaranteed[pool] = false;
+                        }
+                        else if (standard)
+                        {
+                            guaranteed[pool] = true;
+                            insights.LossCount++;
+                        }
+                        else
+                        {
+                            guaranteed[pool] = false;
+                            insights.Up5050Count++;
+                        }
+                    }
+                    if (!standard) insights.UpCount++;
+                }
+                insights.FiveStarPulls.Add(pull);
+                pity[pool] = 0;
+
+                string key = (record.Name ?? "") + "\u0001" + (record.ResourceType ?? "");
+                GachaOwnedFiveStar item;
+                if (!owned.TryGetValue(key, out item))
+                {
+                    item = new GachaOwnedFiveStar();
+                    item.Name = record.Name;
+                    item.ResourceType = record.ResourceType ?? "";
+                    item.ResourceId = record.ResourceId;
+                    item.Count = 0;
+                    item.FirstTime = record.Time;
+                    item.LastTime = record.Time;
+                    item.Order = ownedOrder++;
+                    owned[key] = item;
+                    ownedOrderList.Add(item);
+                }
+                item.Count += record.Count;
+                if (String.CompareOrdinal(record.Time, item.FirstTime) < 0) item.FirstTime = record.Time;
+                if (String.CompareOrdinal(record.Time, item.LastTime) > 0) item.LastTime = record.Time;
+            }
+
+            insights.Owned.AddRange(ownedOrderList.OrderByDescending(o => o.LastTime, StringComparer.Ordinal)
+                .ThenBy(o => o.Order));
+            insights.LatestPoolId = latestPool;
+            int latestPity;
+            if (pity.TryGetValue(latestPool, out latestPity)) insights.LatestPity = latestPity;
+            foreach (KeyValuePair<int, int> pair in pity)
+            {
+                if (pair.Value > 0) insights.CurrentPity[pair.Key] = pair.Value;
+                GachaPoolPad pad = new GachaPoolPad();
+                pad.PoolId = pair.Key;
+                pad.Pulls = pair.Value;
+                string last;
+                lastTime.TryGetValue(pair.Key, out last);
+                pad.LastTime = last ?? "";
+                insights.PoolPads.Add(pad);
+            }
+            insights.PoolPads.Sort(delegate(GachaPoolPad a, GachaPoolPad b)
+            {
+                int byTime = String.CompareOrdinal(b.LastTime, a.LastTime);
+                if (byTime != 0) return byTime;
+                int byPulls = b.Pulls.CompareTo(a.Pulls);
+                return byPulls != 0 ? byPulls : a.PoolId.CompareTo(b.PoolId);
+            });
+            if (insights.FiveStarPulls.Count > 0)
+            {
+                int sum = 0, min = Int32.MaxValue, max = 0;
+                int upCharSum = 0, upCharCount = 0, upWeaponSum = 0, upWeaponCount = 0;
+                foreach (GachaFiveStarPull pull in insights.FiveStarPulls)
+                {
+                    sum += pull.Pity;
+                    if (pull.Pity < min) min = pull.Pity;
+                    if (pull.Pity > max) max = pull.Pity;
+                    if (pull.IsUp && pull.Category == CategoryEventCharacter) { upCharSum += pull.Pity; upCharCount++; }
+                    if (pull.IsUp && pull.Category == CategoryEventWeapon) { upWeaponSum += pull.Pity; upWeaponCount++; }
+                }
+                insights.AveragePity = sum / (double)insights.FiveStarPulls.Count;
+                insights.MinPity = min;
+                insights.MaxPity = max;
+                if (upCharCount > 0) insights.AverageUpCharacterPulls = upCharSum / (double)upCharCount;
+                if (upWeaponCount > 0) insights.AverageUpWeaponPulls = upWeaponSum / (double)upWeaponCount;
+                double avg = insights.AveragePity;
+                if (avg <= 45) insights.RankTitle = "万里挑一至尊欧皇";
+                else if (avg <= 52) insights.RankTitle = "天选欧皇";
+                else if (avg <= 60) insights.RankTitle = "小欧皇";
+                else if (avg <= 68) insights.RankTitle = "平稳漂泊者";
+                else if (avg <= 75) insights.RankTitle = "小非酋";
+                else insights.RankTitle = "非酋本酋";
+            }
+            int attempts = insights.Up5050Count + insights.LossCount;
+            insights.UpRatePercent = attempts > 0 ? insights.Up5050Count * 100.0 / attempts : -1;
+            return insights;
+        }
+    }
+
     public sealed class GachaArchiveStore
     {
         public const string ArchiveSchema = "wuwa-switch-gacha-archive";

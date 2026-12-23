@@ -13,8 +13,8 @@ namespace WuWaSwitch
 {
     internal sealed class AccountForm : Form
     {
-        private const float BaseW = 1120f;
-        private const float BaseH = 748f;
+        private const float BaseW = 1280f;
+        private const float BaseH = 760f;
         private static readonly Color Gold = Color.FromArgb(255, 215, 151);
         private static readonly Color GoldSoft = Color.FromArgb(246, 193, 117);
         private static readonly Color Teal = Color.FromArgb(75, 226, 211);
@@ -52,8 +52,8 @@ namespace WuWaSwitch
         private float _closeHoverAnim, _refreshHoverAnim, _copyHoverAnim;
         private const double AutoRefreshSeconds = 30.0;
         private readonly RectangleF _closeRect = new RectangleF(BaseW - 55f, 24f, 36f, 36f);
-        private readonly RectangleF _refreshRect = new RectangleF(40f, 622f, 190f, 54f);
-        private readonly RectangleF _copyRect = new RectangleF(242f, 622f, 166f, 54f);
+        private readonly RectangleF _refreshRect = new RectangleF(40f, 630f, 220f, 54f);
+        private readonly RectangleF _copyRect = new RectangleF(272f, 630f, 190f, 54f);
         private readonly List<RectangleF> _tabRects = new List<RectangleF>();
 
         private static Font Make(string family, float size, FontStyle style)
@@ -257,9 +257,9 @@ namespace WuWaSwitch
             using (LinearGradientBrush bg = new LinearGradientBrush(full, Color.FromArgb(10, 16, 29), Color.FromArgb(6, 10, 20), 112f))
                 g.FillRectangle(bg, full);
             Color accent = _selected == null ? Teal : AccentFor(_selected);
-            Draw.FillGlow(g, 1010f, 92f, 460f, accent, 30);
-            Draw.FillGlow(g, 1080f, 440f, 330f, TealSoft, 13);
-            Draw.FillGlow(g, 60f, 680f, 430f, GoldSoft, 15);
+            Draw.FillGlow(g, 1180f, 92f, 460f, accent, 30);
+            Draw.FillGlow(g, 1220f, 440f, 330f, TealSoft, 13);
+            Draw.FillGlow(g, 60f, 690f, 430f, GoldSoft, 15);
             DrawHeader(g, accent);
             if (_sessions.Count == 0) DrawEmpty(g);
             else DrawDashboard(g, accent);
@@ -306,20 +306,20 @@ namespace WuWaSwitch
                 g.DrawLine(pen, cx - 5f, cy - 5f, cx + 5f, cy + 5f);
                 g.DrawLine(pen, cx + 5f, cy - 5f, cx - 5f, cy + 5f);
             }
-            using (LinearGradientBrush line = new LinearGradientBrush(new RectangleF(40f, 86f, 1040f, 1f), Color.FromArgb(64, 116, 126, 159), Color.FromArgb(8, 116, 126, 159), 0f))
-                g.FillRectangle(line, 40f, 86f, 1040f, 1f);
+            using (LinearGradientBrush line = new LinearGradientBrush(new RectangleF(40f, 86f, 1200f, 1f), Color.FromArgb(64, 116, 126, 159), Color.FromArgb(8, 116, 126, 159), 0f))
+                g.FillRectangle(line, 40f, 86f, 1200f, 1f);
         }
 
         private void DrawEmpty(Graphics g)
         {
-            RectangleF card = new RectangleF(40f, 108f, 1040f, 482f);
+            RectangleF card = new RectangleF(40f, 108f, 1200f, 482f);
             using (GraphicsPath path = Draw.RoundRect(card, 25f))
             {
                 using (LinearGradientBrush fill = new LinearGradientBrush(card, Color.FromArgb(21, 31, 49), Color.FromArgb(13, 20, 36), 100f)) g.FillPath(fill, path);
                 GraphicsState st = g.Save(); g.SetClip(path, CombineMode.Intersect);
-                Draw.FillGlow(g, 875f, 310f, 230f, Teal, 32);
-                Draw.FillGlow(g, 940f, 420f, 170f, Gold, 23);
-                DrawStatusEmblem(g, 870f, 305f);
+                Draw.FillGlow(g, 1090f, 310f, 230f, Teal, 32);
+                Draw.FillGlow(g, 1160f, 420f, 170f, Gold, 23);
+                DrawStatusEmblem(g, 1084f, 305f);
                 g.Restore(st);
                 Draw.StrokeRounded(g, card, 25f, Palette.Alpha(Teal, 92), 1.2f);
             }
@@ -376,35 +376,35 @@ namespace WuWaSwitch
                 if (label.Length > 13) label = label.Substring(0, 12) + "…";
                 Draw.Text(g, label, ChipFont, sel ? Palette.Mix(tint, Color.White, 0.35f) : Palette.TextSoft, r.X + 32f, r.Y + 9.2f);
             }
-            if (_sessions.Count > 1) Draw.TextRight(g, "点击标签切换官方启动器账号", TinyFont, Palette.Muted, 1080f, 114f);
+            if (_sessions.Count > 1) Draw.TextRight(g, "点击标签切换官方启动器账号", TinyFont, Palette.Muted, BaseW - 40f, 114f);
             if (snapshot == null)
             {
-                RectangleF waiting = new RectangleF(40f, 160f, 1040f, 300f);
+                RectangleF waiting = new RectangleF(40f, 160f, 1200f, 300f);
                 Draw.FillRounded(g, waiting, 22f, Color.FromArgb(17, 25, 42));
-                Draw.TextCenter(g, _busy ? "正在读取官方实时数据…" : "等待官方账号数据", NumberMid, Palette.TextSoft, new RectangleF(40f, 260f, 1040f, 50f));
+                Draw.TextCenter(g, _busy ? "正在读取官方实时数据…" : "等待官方账号数据", NumberMid, Palette.TextSoft, new RectangleF(40f, 260f, 1200f, 50f));
                 return;
             }
             AccountGameData d = snapshot.Data;
             DrawHero(g, accent, snapshot, d);
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             int energy = d.PredictedEnergy(nowMs);
-            DrawEnergyCard(g, new RectangleF(40f, 302f, 249f, 166f), d, energy, nowMs, accent);
-            DrawSimpleCard(g, new RectangleF(303f, 302f, 249f, 166f), "结晶波频", d.StoreEnergy.ToString("N0"), "/ " + d.MaxStoreEnergy.ToString("N0"),
+            DrawEnergyCard(g, new RectangleF(40f, 306f, 289.5f, 166f), d, energy, nowMs, accent);
+            DrawSimpleCard(g, new RectangleF(343.5f, 306f, 289.5f, 166f), "结晶波频", d.StoreEnergy.ToString("N0"), "/ " + d.MaxStoreEnergy.ToString("N0"),
                 d.MaxStoreEnergy > 0 ? (double)d.StoreEnergy / d.MaxStoreEnergy : 0, Violet, d.StoreEnergy >= d.MaxStoreEnergy ? "储能已满" : "溢出波片存储", "◆");
-            DrawSimpleCard(g, new RectangleF(566f, 302f, 249f, 166f), "活跃度", d.Liveness.ToString("N0"), "/ " + d.LivenessMaxCount.ToString("N0"),
+            DrawSimpleCard(g, new RectangleF(647f, 306f, 289.5f, 166f), "活跃度", d.Liveness.ToString("N0"), "/ " + d.LivenessMaxCount.ToString("N0"),
                 d.LivenessMaxCount > 0 ? (double)d.Liveness / d.LivenessMaxCount : 0, Gold, d.Liveness >= d.LivenessMaxCount ? "今日活跃度已满" : "完成每日活跃任务", "✦");
-            DrawBattlePassCard(g, new RectangleF(829f, 302f, 251f, 166f), d);
-            DrawInfoStrip(g, new RectangleF(40f, 484f, 1040f, 92f), snapshot, d);
+            DrawBattlePassCard(g, new RectangleF(950.5f, 306f, 289.5f, 166f), d);
+            DrawInfoStrip(g, new RectangleF(40f, 492f, 1200f, 92f), snapshot, d);
         }
 
         private void DrawHero(Graphics g, Color accent, LiveAccountSnapshot snapshot, AccountGameData d)
         {
-            RectangleF r = new RectangleF(40f, 150f, 1040f, 136f);
+            RectangleF r = new RectangleF(40f, 150f, 1200f, 136f);
             using (GraphicsPath path = Draw.RoundRect(r, 23f))
             {
                 using (LinearGradientBrush fill = new LinearGradientBrush(r, Color.FromArgb(24, 36, 56), Color.FromArgb(15, 24, 42), 100f)) g.FillPath(fill, path);
                 GraphicsState st = g.Save(); g.SetClip(path, CombineMode.Intersect);
-                Draw.FillGlow(g, 940f, 210f, 260f, accent, 32 + (snapshot.IsLive ? 8 : 0));
+                Draw.FillGlow(g, 1100f, 210f, 260f, accent, 32 + (snapshot.IsLive ? 8 : 0));
                 Draw.FillGlow(g, 80f, 215f, 210f, accent, 26);
                 g.Restore(st);
                 using (LinearGradientBrush border = new LinearGradientBrush(r, Palette.Alpha(accent, 135), Color.FromArgb(40, 49, 75), 15f))
@@ -433,11 +433,11 @@ namespace WuWaSwitch
             string region = AccountLiveClient.RegionName(snapshot.Region);
             string source = (snapshot.AppId == "10003" ? "国服" : "国际服") + " · " + region + " · 官方启动器";
             Draw.Text(g, source, SubFont, Palette.Muted, uidPill.Right + 16f, 233f);
-            Draw.TextRight(g, "联觉等级", CardLabel, Palette.TextSoft, 940f, 171f);
-            Draw.TextRight(g, d.Level.ToString("N0"), NumberBig, Gold, 940f, 189f);
-            using (Pen sep = new Pen(Color.FromArgb(58, 93, 112, 141), 1f)) g.DrawLine(sep, 970f, 174f, 970f, 254f);
-            Draw.Text(g, "索拉等级", CardLabel, Palette.TextSoft, 998f, 171f);
-            Draw.Text(g, d.WorldLevel.ToString("N0"), NumberBig, Palette.Text, 997f, 189f);
+            Draw.TextRight(g, "联觉等级", CardLabel, Palette.TextSoft, r.Right - 140f, 171f);
+            Draw.TextRight(g, d.Level.ToString("N0"), NumberBig, Gold, r.Right - 140f, 189f);
+            using (Pen sep = new Pen(Color.FromArgb(58, 93, 112, 141), 1f)) g.DrawLine(sep, r.Right - 110f, 174f, r.Right - 110f, 254f);
+            Draw.Text(g, "索拉等级", CardLabel, Palette.TextSoft, r.Right - 82f, 171f);
+            Draw.Text(g, d.WorldLevel.ToString("N0"), NumberBig, Palette.Text, r.Right - 83f, 189f);
         }
 
         private void DrawEnergyCard(Graphics g, RectangleF r, AccountGameData d, int energy, long nowMs, Color accent)
@@ -578,10 +578,10 @@ namespace WuWaSwitch
         {
             Color color = _statusError ? Palette.Amber : Palette.TextSoft;
             string shown = (_statusMessage ?? "").Replace("\r", " ").Replace("\n", " ");
-            while (shown.Length > 4 && g.MeasureString(shown, SubFont, 2000, StringFormat.GenericTypographic).Width > 690f) shown = shown.Substring(0, shown.Length - 2);
+            while (shown.Length > 4 && g.MeasureString(shown, SubFont, 2000, StringFormat.GenericTypographic).Width > 840f) shown = shown.Substring(0, shown.Length - 2);
             if (shown != _statusMessage) shown += "…";
-            Draw.Text(g, shown, SubFont, color, 42f, 695f);
-            Draw.TextRight(g, "只读官方启动器会话  ·  令牌仅在内存  ·  不写入档案或日志", TinyFont, Palette.Muted, 1080f, 697f);
+            Draw.Text(g, shown, SubFont, color, 42f, 703f);
+            Draw.TextRight(g, "只读官方启动器会话  ·  令牌仅在内存  ·  不写入档案或日志", TinyFont, Palette.Muted, BaseW - 40f, 705f);
         }
 
         private static string FormatDuration(long milliseconds)

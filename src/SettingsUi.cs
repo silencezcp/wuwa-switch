@@ -12,8 +12,8 @@ namespace WuWaSwitch
 {
     internal sealed class SettingsForm : Form
     {
-        private const float BaseW = 1120f;
-        private const float BaseH = 748f;
+        private const float BaseW = 1280f;
+        private const float BaseH = 760f;
         private static readonly Color Gold = Color.FromArgb(255, 201, 131);
         private static readonly Color Teal = Color.FromArgb(83, 226, 210);
         private static readonly Color Success = Color.FromArgb(102, 230, 174);
@@ -48,9 +48,9 @@ namespace WuWaSwitch
         private readonly RectangleF _closeRect = new RectangleF(BaseW - 55f, 24f, 36f, 36f);
         private readonly RectangleF[] _buttonRects =
         {
-            new RectangleF(40f, 626f, 170f, 54f),
-            new RectangleF(728f, 626f, 118f, 54f),
-            new RectangleF(858f, 626f, 222f, 54f)
+            new RectangleF(40f, 632f, 170f, 54f),
+            new RectangleF(888f, 632f, 118f, 54f),
+            new RectangleF(1018f, 632f, 222f, 54f)
         };
         private readonly RectangleF[] _inputRects = new RectangleF[4];
         private readonly RectangleF[] _browseRects = new RectangleF[4];
@@ -101,10 +101,10 @@ namespace WuWaSwitch
 
         private void ComputeInputRects(int index)
         {
-            float cardY = index < 2 ? 108f : 364f;
+            float cardY = index < 2 ? 108f : 368f;
             bool launcher = index == 1 || index == 3;
-            _inputRects[index] = new RectangleF(66f, cardY + (launcher ? 186f : 82f), 872f, 42f);
-            _browseRects[index] = new RectangleF(950f, cardY + (launcher ? 186f : 82f), 104f, 42f);
+            _inputRects[index] = new RectangleF(66f, cardY + (launcher ? 186f : 82f), 1032f, 42f);
+            _browseRects[index] = new RectangleF(1110f, cardY + (launcher ? 186f : 82f), 104f, 42f);
         }
 
         private void SetupTextBox(TextBox box, int index, string text, int tabIndex)
@@ -205,18 +205,18 @@ namespace WuWaSwitch
             RectangleF full = new RectangleF(0f, 0f, BaseW, BaseH);
             using (LinearGradientBrush bg = new LinearGradientBrush(full, Color.FromArgb(10, 15, 29), Color.FromArgb(6, 10, 20), 112f)) g.FillRectangle(bg, full);
             Draw.FillGlow(g, 112f, 150f, 400f, Palette.CnA, 23);
-            Draw.FillGlow(g, 1005f, 155f, 430f, Teal, 23);
-            Draw.FillGlow(g, 70f, 680f, 390f, Gold, 13);
+            Draw.FillGlow(g, 1165f, 155f, 430f, Teal, 23);
+            Draw.FillGlow(g, 70f, 690f, 390f, Gold, 13);
             DrawHeader(g);
-            DrawRegionCard(g, new RectangleF(40f, 108f, 1040f, 244f), "国服", "CN", Palette.CnA, Palette.CnB, _scanCn, 0);
-            DrawRegionCard(g, new RectangleF(40f, 364f, 1040f, 244f), "国际服", "GLOBAL", Palette.GlA, Palette.GlB, _scanGl, 2);
+            DrawRegionCard(g, new RectangleF(40f, 108f, 1200f, 244f), "国服", "CN", Palette.CnA, Palette.CnB, _scanCn, 0);
+            DrawRegionCard(g, new RectangleF(40f, 368f, 1200f, 244f), "国际服", "GLOBAL", Palette.GlA, Palette.GlB, _scanGl, 2);
             DrawButtons(g);
             Color statusColor = _statusError ? Palette.Danger : Palette.Muted;
             string shown = (_statusMessage ?? "").Replace("\r", " ").Replace("\n", " ");
-            while (shown.Length > 4 && g.MeasureString(shown, SmallFont, 2000, StringFormat.GenericTypographic).Width > 660f) shown = shown.Substring(0, shown.Length - 2);
+            while (shown.Length > 4 && g.MeasureString(shown, SmallFont, 2000, StringFormat.GenericTypographic).Width > 880f) shown = shown.Substring(0, shown.Length - 2);
             if (shown != _statusMessage) shown += "…";
-            Draw.Text(g, shown, SmallFont, statusColor, 42f, 700f);
-            Draw.TextRight(g, "保存到 settings.json · 不移动或复制游戏文件", TinyFont, Palette.Muted, 1080f, 702f);
+            Draw.Text(g, shown, SmallFont, statusColor, 42f, 706f);
+            Draw.TextRight(g, "保存到 settings.json · 不移动或复制游戏文件", TinyFont, Palette.Muted, BaseW - 40f, 708f);
             using (GraphicsPath outline = Draw.RoundRect(0.8f, 0.8f, BaseW - 1.6f, BaseH - 1.6f, 24.5f))
             using (LinearGradientBrush brush = new LinearGradientBrush(full, Color.FromArgb(165, 124, 112, 146), Color.FromArgb(55, 35, 47, 76), 125f))
             using (Pen pen = new Pen(brush, 1.2f)) g.DrawPath(pen, outline);
@@ -249,8 +249,8 @@ namespace WuWaSwitch
                 g.DrawLine(pen, cx - 5f, cy - 5f, cx + 5f, cy + 5f);
                 g.DrawLine(pen, cx + 5f, cy - 5f, cx - 5f, cy + 5f);
             }
-            using (LinearGradientBrush line = new LinearGradientBrush(new RectangleF(40f, 86f, 1040f, 1f), Color.FromArgb(64, 116, 126, 159), Color.FromArgb(8, 116, 126, 159), 0f))
-                g.FillRectangle(line, 40f, 86f, 1040f, 1f);
+            using (LinearGradientBrush line = new LinearGradientBrush(new RectangleF(40f, 86f, 1200f, 1f), Color.FromArgb(64, 116, 126, 159), Color.FromArgb(8, 116, 126, 159), 0f))
+                g.FillRectangle(line, 40f, 86f, 1200f, 1f);
         }
 
         private void DrawRegionCard(Graphics g, RectangleF r, string name, string lang, Color accentA, Color accentB, ResourceScanInfo scan, int inputBase)
@@ -268,7 +268,7 @@ namespace WuWaSwitch
             }
             using (SolidBrush dot = new SolidBrush(accentA)) g.FillEllipse(dot, r.X + 25f, r.Y + 23f, 8f, 8f);
             Draw.Text(g, name + "  ·  客户端与启动器路径", CardTitle, Palette.Text, r.X + 42f, r.Y + 15f);
-            Draw.Text(g, lang + "  /  " + (String.IsNullOrEmpty(scan.AppId) ? "AppID 未识别" : "AppID " + scan.AppId) + "  /  " + (String.IsNullOrEmpty(scan.Version) ? "版本未识别" : "版本 " + scan.Version), TinyFont, Palette.Muted, r.Right - 385f, r.Y + 23f);
+            Draw.Text(g, lang + "  /  " + (String.IsNullOrEmpty(scan.AppId) ? "AppID 未识别" : "AppID " + scan.AppId) + "  /  " + (String.IsNullOrEmpty(scan.Version) ? "版本未识别" : "版本 " + scan.Version), TinyFont, Palette.Muted, r.Right - 340f, r.Y + 23f);
             Draw.Text(g, "客户端文件夹", LabelFont, Palette.TextSoft, r.X + 27f, r.Y + 58f);
             Draw.Text(g, "启动器文件夹", LabelFont, Palette.TextSoft, r.X + 27f, r.Y + 162f);
             for (int i = 0; i < 2; i++)
@@ -334,7 +334,7 @@ namespace WuWaSwitch
                     }
                 }
             }
-            Draw.Text(g, "自动扫描的是客户端目录内实际存在的画质资源；保存后主页卡片与直启参数会同步更新。", SmallFont, Palette.Muted, 228f, 643f);
+            Draw.Text(g, "自动扫描的是客户端目录内实际存在的画质资源；保存后主页卡片与直启参数会同步更新。", SmallFont, Palette.Muted, 228f, 649f);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)

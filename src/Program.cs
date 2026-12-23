@@ -71,6 +71,8 @@ namespace WuWaSwitch
         public static readonly Font SmallButton = Make("Microsoft YaHei UI", 13.5f, FontStyle.Bold);
         public static readonly Font Footer = Make("Microsoft YaHei UI", 11f, FontStyle.Regular);
         public static readonly Font FooterBold = Make("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+        public static readonly Font Code = Make("Microsoft YaHei UI", 12f, FontStyle.Bold);
+        public static readonly Font CodeExpiry = Make("Microsoft YaHei UI", 10.5f, FontStyle.Regular);
 
         private static Font Make(string family, float pixels, FontStyle style)
         {
@@ -190,8 +192,8 @@ namespace WuWaSwitch
 
     internal sealed class MainForm : Form
     {
-        private const float BaseW = 1160f;
-        private const float BaseH = 840f;
+        private const float BaseW = 1280f;
+        private const float BaseH = 760f;
         private Manager _manager;
         private BackgroundDock _backgroundDock;
         private PredownloadForm _predownloadForm;
@@ -278,23 +280,38 @@ namespace WuWaSwitch
         private int _hoverTier = -1;
         private const double AccountAutoRefreshSeconds = 300.0;
         private readonly List<Star> _stars = new List<Star>();
-        private readonly RectangleF _cnRect = new RectangleF(44f, 294f, 524f, 386f);
-        private readonly RectangleF _glRect = new RectangleF(592f, 294f, 524f, 386f);
-        private readonly RectangleF _predownloadRect = new RectangleF(660f, 702f, 76f, 74f);
-        private readonly RectangleF _primaryRect = new RectangleF(876f, 702f, 240f, 74f);
-        private readonly RectangleF _launcherRect = new RectangleF(746f, 712f, 120f, 54f);
-        private const float HeaderRightEdge = 1044f;
+        private readonly RectangleF _cnRect = new RectangleF(44f, 268f, 584f, 336f);
+        private readonly RectangleF _glRect = new RectangleF(652f, 268f, 584f, 336f);
+        private readonly RectangleF _predownloadRect = new RectangleF(780f, 624f, 76f, 74f);
+        private readonly RectangleF _primaryRect = new RectangleF(996f, 624f, 240f, 74f);
+        private readonly RectangleF _launcherRect = new RectangleF(866f, 634f, 120f, 54f);
+        private const float HeaderRightEdge = 1124f;
         private const float HeaderPillGap = 8f;
         private const float HeaderButtonGap = 8f;
         private RectangleF _gachaRect = new RectangleF(782f, 30f, 118f, 36f);
         private readonly RectangleF _accountRect = new RectangleF(624f, 30f, 124f, 36f);
         private RectangleF _settingsRect = new RectangleF(678f, 30f, 96f, 36f);
         private RectangleF _cleanupRect = new RectangleF(566f, 30f, 104f, 36f);
-        private readonly RectangleF _closeRect = new RectangleF(1104f, 25f, 40f, 40f);
-        private readonly RectangleF _minRect = new RectangleF(1060f, 25f, 40f, 40f);
-        private readonly RectangleF _statusRect = new RectangleF(44f, 702f, 606f, 74f);
-        private readonly RectangleF _homeAccountRect = new RectangleF(44f, 100f, 1072f, 124f);
-        private readonly RectangleF _homeAccountRefreshRect = new RectangleF(1048f, 138f, 46f, 46f);
+        private readonly RectangleF _closeRect = new RectangleF(1224f, 25f, 40f, 40f);
+        private readonly RectangleF _minRect = new RectangleF(1180f, 25f, 40f, 40f);
+        private readonly RectangleF _statusRect = new RectangleF(44f, 624f, 726f, 74f);
+        private readonly RectangleF _homeAccountRect = new RectangleF(44f, 88f, 1192f, 116f);
+        private readonly RectangleF _homeAccountRefreshRect = new RectangleF(1168f, 124f, 46f, 46f);
+        // Pure HD wallpaper mode: one fixed eye-only toggle at the top right hides all cards/content.
+        private bool _cardsHidden;
+        private bool _hoverPure;
+        private float _pureHoverAnim;
+        private readonly RectangleF _pureRect = new RectangleF(1132f, 27f, 36f, 36f);
+        // Latest redeem code per server card, click to copy.
+        private RedeemCodeSnapshot _redeemSnapshot;
+        private readonly IRedeemCodeTransport _redeemTransport = new HttpRedeemCodeTransport();
+        private bool _redeemBusy;
+        private DateTime _lastRedeemFetchUtc = DateTime.MinValue;
+        private const double RedeemRefreshSeconds = 1800.0;
+        private int _hoverRedeem = -1;
+        private int _pressRedeem = -1;
+        private int _copiedRedeem = -1;
+        private DateTime _copiedRedeemUntilUtc = DateTime.MinValue;
 
         /// <summary>The primary button keeps its slot; predownload and launcher sit to its left.</summary>
         private RectangleF PrimaryRect
@@ -362,10 +379,11 @@ namespace WuWaSwitch
                 _stars.Add(star);
             }
             LoadLaunchTierPreferences();
+            _redeemSnapshot = RedeemCodeCatalog.Load(RedeemCodeCatalog.CachePath(_manager.Options));
             RefreshStatus(true);
             SeedHomeAccountCache();
             _timer.Start();
-            Shown += delegate { StartUpdateCheck(); };
+            Shown += delegate { StartUpdateCheck(); StartRedeemRefresh(true); };
         }
 
         private static Bitmap LoadAccountIcon(Assembly assembly, string resourceName)
@@ -391,6 +409,75 @@ namespace WuWaSwitch
                 if (gl != null) _launchTierPreferences[Srv.Global] = gl;
             }
             catch { }
+        }
+
+        private void StartRedeemRefresh(bool force)
+        {
+            if (_redeemBusy) return;
+            if (!force && (DateTime.UtcNow - _lastRedeemFetchUtc).TotalSeconds < RedeemRefreshSeconds) return;
+            _redeemBusy = true;
+            _lastRedeemFetchUtc = DateTime.UtcNow;
+            string cachePath = RedeemCodeCatalog.CachePath(_manager.Options);
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                RedeemCodeSnapshot fresh = RedeemCodeCatalog.Fetch(RedeemCodeCatalog.SourceUrl, _redeemTransport);
+                if (String.IsNullOrEmpty(fresh.Error))
+                {
+                    try { RedeemCodeCatalog.Save(cachePath, fresh); } catch { }
+                }
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        _redeemBusy = false;
+                        if (String.IsNullOrEmpty(fresh.Error)) _redeemSnapshot = fresh;
+                        else if (_redeemSnapshot == null || _redeemSnapshot.Codes.Count == 0) _redeemSnapshot = fresh;
+                        Invalidate();
+                    }));
+                }
+                catch { _redeemBusy = false; }
+            });
+        }
+
+        private RectangleF RedeemRectFor(Srv region)
+        {
+            RectangleF card = region == Srv.China ? _cnRect : _glRect;
+            return new RectangleF(card.Right - 24f - 224f, card.Top + 62f, 224f, 42f);
+        }
+
+        private RedeemCodeEntry VisibleRedeemFor(Srv region)
+        {
+            return RedeemCodeCatalog.LatestVisible(_redeemSnapshot, region, DateTime.UtcNow);
+        }
+
+        private void ToggleCardsHidden()
+        {
+            _cardsHidden = !_cardsHidden;
+            if (_cardsHidden)
+            {
+                _hoverCard = -1;
+                _hoverButton = false;
+                _hoverPredownload = false;
+                _hoverTier = -1;
+                _hoverRedeem = -1;
+            }
+            Invalidate();
+        }
+
+        private void CopyRedeem(Srv region)
+        {
+            RedeemCodeEntry entry = VisibleRedeemFor(region);
+            if (entry == null) return;
+            bool copied = false;
+            try { Clipboard.SetText(entry.Code); copied = true; }
+            catch
+            {
+                try { Clipboard.SetDataObject(entry.Code, true); copied = true; } catch { }
+            }
+            if (!copied) return;
+            _copiedRedeem = IndexOf(region);
+            _copiedRedeemUntilUtc = DateTime.UtcNow.AddSeconds(2.5);
+            Invalidate();
         }
 
         private static string[] LaunchTierNames { get { return new string[] { "uhd", "hd", "sd" }; } }
@@ -473,7 +560,7 @@ namespace WuWaSwitch
         {
             RectangleF card = region == Srv.China ? _cnRect : _glRect;
             float x = card.Right - 24f - 156f;
-            float y = card.Top + 317f;
+            float y = card.Top + 272f;
             RectangleF[] rects = new RectangleF[3];
             for (int i = 0; i < 3; i++) rects[i] = new RectangleF(x + i * 54f, y, 48f, 24f);
             return rects;
@@ -1095,6 +1182,7 @@ namespace WuWaSwitch
             _accountRefreshHoverAnim += ((_hoverAccountRefresh ? 1f : 0f) - _accountRefreshHoverAnim) * Math.Min(1f, dt * 16f);
             _settingsHoverAnim += ((_hoverSettings && !_busy ? 1f : 0f) - _settingsHoverAnim) * Math.Min(1f, dt * 15f);
             _cleanupHoverAnim += ((_hoverCleanup && !_busy ? 1f : 0f) - _cleanupHoverAnim) * Math.Min(1f, dt * 15f);
+            _pureHoverAnim += ((_hoverPure ? 1f : 0f) - _pureHoverAnim) * Math.Min(1f, dt * 15f);
             _closeHoverAnim += ((_hoverClose ? 1f : 0f) - _closeHoverAnim) * Math.Min(1f, dt * 16f);
             _minHoverAnim += ((_hoverMin ? 1f : 0f) - _minHoverAnim) * Math.Min(1f, dt * 16f);
             bool moving = Math.Abs(_buttonHoverAnim - (_hoverButton && !_busy ? 1f : 0f)) > 0.004f ||
@@ -1107,6 +1195,7 @@ namespace WuWaSwitch
                 Math.Abs(_accountRefreshHoverAnim - (_hoverAccountRefresh ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_settingsHoverAnim - (_hoverSettings && !_busy ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_cleanupHoverAnim - (_hoverCleanup && !_busy ? 1f : 0f)) > 0.004f ||
+                Math.Abs(_pureHoverAnim - (_hoverPure ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_closeHoverAnim - (_hoverClose ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_minHoverAnim - (_hoverMin ? 1f : 0f)) > 0.004f;
             for (int i = 0; i < _tierHoverAnim.Length; i++)
@@ -1132,6 +1221,13 @@ namespace WuWaSwitch
                 StartIntegrityCheck();
             if (!_updateCheckBusy && (DateTime.UtcNow - _lastUpdateCheckUtc).TotalSeconds >= UpdateCheckSeconds)
                 StartUpdateCheck();
+            if (!_redeemBusy && (DateTime.UtcNow - _lastRedeemFetchUtc).TotalSeconds >= RedeemRefreshSeconds)
+                StartRedeemRefresh(false);
+            if (_copiedRedeem >= 0 && DateTime.UtcNow >= _copiedRedeemUntilUtc)
+            {
+                _copiedRedeem = -1;
+                Invalidate();
+            }
             // Animate interactions smoothly, but do not keep a full GDI+ repaint running
             // continuously while the window is sitting idle or minimized.
             // Background animation repaints at ~20 fps; pause it while a synchronous action
@@ -1539,15 +1635,24 @@ namespace WuWaSwitch
             if (bgAnim != null)
             {
                 bgAnim.Draw(g, full, now);
-                // Dark scrim keeps the foreground cards and text readable over the official artwork.
-                using (LinearGradientBrush scrim = new LinearGradientBrush(full,
-                    Color.FromArgb(158, 9, 14, 30), Color.FromArgb(204, 6, 10, 22), 118f))
-                    g.FillRectangle(scrim, full);
+                // Pure mode shows the untouched full-resolution animation; normal mode dims it for card readability.
+                if (!_cardsHidden)
+                {
+                    using (LinearGradientBrush scrim = new LinearGradientBrush(full,
+                        Color.FromArgb(158, 9, 14, 30), Color.FromArgb(204, 6, 10, 22), 118f))
+                        g.FillRectangle(scrim, full);
+                }
             }
             else
             {
                 using (LinearGradientBrush bg = new LinearGradientBrush(full, Palette.BgTop, Palette.BgBottom, 118f))
                     g.FillRectangle(bg, full);
+            }
+
+            if (_cardsHidden)
+            {
+                DrawHeader(g, now, BuildPresentation());
+                return;
             }
 
             float cnEnergy = 0.30f + _selectAnim[0] * 0.32f + _hoverAnim[0] * 0.12f + (_hoverCard == 0 ? 0.06f : 0f);
@@ -1582,8 +1687,8 @@ namespace WuWaSwitch
             }
             DrawHeader(g, now, p);
             DrawHomeAccountStrip(g, now);
-            Draw.Text(g, "选择要启动的服务器", Fonts.Section, Palette.Text, 44f, 236f);
-            Draw.TextRight(g, "点击卡片选择  ·  启动时自动切换当前目录入口", Fonts.Hint, Palette.Muted, 1116f, 245f);
+            Draw.Text(g, "选择要启动的服务器", Fonts.Section, Palette.Text, 44f, 216f);
+            Draw.TextRight(g, "点击卡片选择  ·  启动时自动切换当前目录入口", Fonts.Hint, Palette.Muted, BaseW - 44f, 225f);
 
             DrawCard(g, Srv.China, _cnRect, now);
             DrawCard(g, Srv.Global, _glRect, now);
@@ -1622,17 +1727,17 @@ namespace WuWaSwitch
                 using (LinearGradientBrush border = new LinearGradientBrush(rect, Palette.Alpha(accentA, snapshot != null ? 126 : 67), Color.FromArgb(38, 49, 75), 10f))
                 using (Pen pen = new Pen(border, 1.15f)) g.DrawPath(pen, path);
             }
-            float cy = rect.Y + 61f;
+            float cy = rect.Y + 58f;
             if (snapshot == null)
             {
                 using (SolidBrush dot = new SolidBrush(Palette.Alpha(accentA, 230))) g.FillEllipse(dot, rect.X + 25f, cy - 4f, 8f, 8f);
-                Draw.Text(g, "实时账号 · " + Regions.DisplayName(_selected), Fonts.StatusTitle, Palette.Text, rect.X + 44f, rect.Y + 23f);
+                Draw.Text(g, "实时账号 · " + Regions.DisplayName(_selected), Fonts.StatusTitle, Palette.Text, rect.X + 44f, rect.Y + 20f);
                 string detail = session == null
                     ? "打开并登录" + Regions.DisplayName(_selected) + "官方启动器并进入首页，账号数据会自动显示在这里。"
                     : "正在读取官方启动器会话，请稍候…";
                 if (!String.IsNullOrEmpty(error)) detail = "暂未取得实时数据：" + error + "  可在官方启动器首页加载后点右侧刷新。";
-                Draw.Text(g, detail, Fonts.StatusDetail, Palette.TextSoft, rect.X + 44f, rect.Y + 54f);
-                Draw.Text(g, _accountBusy ? "正在连接官方 SDK 接口…" : "自动刷新周期：每 5 分钟 · 仅只读本机官方启动器会话", Fonts.Indicator, Palette.Muted, rect.X + 44f, rect.Y + 79f);
+                Draw.Text(g, detail, Fonts.StatusDetail, Palette.TextSoft, rect.X + 44f, rect.Y + 50f);
+                Draw.Text(g, _accountBusy ? "正在连接官方 SDK 接口…" : "自动刷新周期：每 5 分钟 · 仅只读本机官方启动器会话", Fonts.Indicator, Palette.Muted, rect.X + 44f, rect.Y + 73f);
                 DrawHomeRefreshButton(g, accentA, now);
                 return;
             }
@@ -1649,21 +1754,21 @@ namespace WuWaSwitch
             }
             string initial = String.IsNullOrEmpty(d.Name) ? "?" : d.Name.Substring(0, 1).ToUpperInvariant();
             Draw.TextCenter(g, initial, Fonts.Brand, Color.White, new RectangleF(cx - 24f, cy - 23f, 48f, 47f));
-            Draw.Text(g, d.Name, Fonts.Brand, Palette.Text, rect.X + 78f, rect.Y + 15f);
+            Draw.Text(g, d.Name, Fonts.Brand, Palette.Text, rect.X + 78f, rect.Y + 13f);
             string levelLine = "联觉等级 " + d.Level + "  ·  索拉等级 " + d.WorldLevel;
-            Draw.Text(g, levelLine, Fonts.Locale, Palette.Mix(accentA, Color.White, 0.15f), rect.X + 79f, rect.Y + 54f);
-            Draw.Text(g, "特征码 " + d.Id.ToString(CultureInfo.InvariantCulture), Fonts.StatusDetail, Palette.TextSoft, rect.X + 79f, rect.Y + 79f);
+            Draw.Text(g, levelLine, Fonts.Locale, Palette.Mix(accentA, Color.White, 0.15f), rect.X + 79f, rect.Y + 50f);
+            Draw.Text(g, "特征码 " + d.Id.ToString(CultureInfo.InvariantCulture), Fonts.StatusDetail, Palette.TextSoft, rect.X + 79f, rect.Y + 75f);
             // Vertical divider between identity and metrics.
             using (Pen sep = new Pen(Color.FromArgb(54, 91, 112, 144), 1f)) g.DrawLine(sep, rect.X + 286f, rect.Y + 21f, rect.X + 286f, rect.Bottom - 21f);
             float startX = rect.X + 302f;
-            float colW = 167f;
-            DrawHomeMetric(g, startX, rect.Y + 20f, _iconEnergy, "结晶波片", energy.ToString("N0"), "/ " + d.MaxEnergy.ToString("N0"),
+            float colW = (rect.Width - 396f) / 4f;
+            DrawHomeMetric(g, startX, rect.Y + 16f, _iconEnergy, "结晶波片", energy.ToString("N0"), "/ " + d.MaxEnergy.ToString("N0"),
                 energy >= d.MaxEnergy ? "波片已回满" : (d.EnergyRecoverTime > nowMs ? FormatHomeDuration(d.EnergyRecoverTime - nowMs) + "后回满" : "每 6 分钟恢复 1 点"), accentA, 0);
-            DrawHomeMetric(g, startX + colW, rect.Y + 20f, _iconStore, "结晶波频", d.StoreEnergy.ToString("N0"), "/ " + d.MaxStoreEnergy.ToString("N0"),
+            DrawHomeMetric(g, startX + colW, rect.Y + 16f, _iconStore, "结晶波频", d.StoreEnergy.ToString("N0"), "/ " + d.MaxStoreEnergy.ToString("N0"),
                 "溢出波片存储", Color.FromArgb(129, 224, 137), 1);
-            DrawHomeMetric(g, startX + colW * 2f, rect.Y + 20f, _iconLiveness, "活跃度", d.Liveness.ToString("N0"), "/ " + d.LivenessMaxCount.ToString("N0"),
+            DrawHomeMetric(g, startX + colW * 2f, rect.Y + 16f, _iconLiveness, "活跃度", d.Liveness.ToString("N0"), "/ " + d.LivenessMaxCount.ToString("N0"),
                 d.Liveness >= d.LivenessMaxCount ? "今日活跃度已满" : "每日活跃任务", Color.FromArgb(255, 211, 142), 2);
-            DrawHomeMetric(g, startX + colW * 3f, rect.Y + 20f, _iconPass, "先遣电台 · Lv." + d.BattlePass.Level, d.BattlePass.WeekExp.ToString("N0"), "/ " + d.BattlePass.WeekMaxExp.ToString("N0"),
+            DrawHomeMetric(g, startX + colW * 3f, rect.Y + 16f, _iconPass, "先遣电台 · Lv." + d.BattlePass.Level, d.BattlePass.WeekExp.ToString("N0"), "/ " + d.BattlePass.WeekMaxExp.ToString("N0"),
                 "本周经验", Color.FromArgb(244, 200, 143), 3);
             // Live state line beneath the metrics.
             string status;
@@ -1688,10 +1793,10 @@ namespace WuWaSwitch
                 status = "● 官方启动器缓存快照 · 等待实时刷新（每 5 分钟自动重试）";
                 statusColor = Palette.Amber;
             }
-            float maxStatusWidth = 650f;
+            float maxStatusWidth = rect.Width - 422f;
             while (status.Length > 6 && g.MeasureString(status, Fonts.Badge, 1600, StringFormat.GenericTypographic).Width > maxStatusWidth) status = status.Substring(0, status.Length - 2);
             if (status.EndsWith("…")) { } else if (status.Length < 10) { }
-            Draw.Text(g, status, Fonts.Badge, statusColor, startX + 2f, rect.Y + 99f);
+            Draw.Text(g, status, Fonts.Badge, statusColor, startX + 2f, rect.Y + 86f);
             DrawHomeRefreshButton(g, accentA, now);
         }
 
@@ -1757,6 +1862,13 @@ namespace WuWaSwitch
 
         private void DrawHeader(Graphics g, double now, Presentation p)
         {
+            if (_cardsHidden)
+            {
+                DrawPureButton(g);
+                DrawWindowButton(g, _closeRect, true, _closeHoverAnim);
+                DrawWindowButton(g, _minRect, false, _minHoverAnim);
+                return;
+            }
             RectangleF iconRect = new RectangleF(42f, 29f, 42f, 42f);
             if (_appIcon != null)
             {
@@ -1793,6 +1905,7 @@ namespace WuWaSwitch
             }
 
             LayoutHeaderButtons(pillW);
+            DrawPureButton(g);
             DrawCleanupButton(g);
             DrawSettingsButton(g);
             DrawGachaButton(g);
@@ -1812,7 +1925,7 @@ namespace WuWaSwitch
             DrawWindowButton(g, _minRect, false, _minHoverAnim);
         }
 
-        /// <summary>Right-aligns the four header items: 清理资源 / 设置 / 抽卡档案 / 当前生效, flush to the window-button margin.</summary>
+        /// <summary>Right-aligns the header items: 清理资源 / 设置 / 抽卡档案 / 当前生效, next to the fixed eye toggle.</summary>
         private void LayoutHeaderButtons(float pillWidth)
         {
             float right = HeaderRightEdge;
@@ -1821,6 +1934,33 @@ namespace WuWaSwitch
             _gachaRect.X = right - _gachaRect.Width;
             _settingsRect.X = _gachaRect.X - HeaderButtonGap - _settingsRect.Width;
             _cleanupRect.X = _settingsRect.X - HeaderButtonGap - _cleanupRect.Width;
+        }
+
+        /// <summary>Single eye-only icon button in the same top-right slot in both normal and pure modes.</summary>
+        private void DrawPureButton(Graphics g)
+        {
+            RectangleF r = _pureRect;
+            float hover = _pureHoverAnim;
+            Color accent = _cardsHidden ? Palette.GlA : Palette.GlB;
+            Color top = Palette.Mix(Color.FromArgb(24, 31, 51), Color.FromArgb(36, 52, 58), 0.35f + hover * 0.45f);
+            Color bottom = Palette.Mix(Color.FromArgb(16, 23, 40), Color.FromArgb(24, 36, 44), 0.25f + hover * 0.4f);
+            using (GraphicsPath path = Draw.RoundRect(r, 18f))
+            using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bottom, 90f))
+                g.FillPath(fill, path);
+            Draw.StrokeRounded(g, r, 18f, Palette.Alpha(accent, (int)(95f + hover * 110f)), 1.15f);
+            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f + 0.5f;
+            Color glyph = Palette.Mix(accent, Color.White, 0.2f + hover * 0.45f);
+            // Open eye when cards are visible, slashed eye when hidden; no text label.
+            using (Pen pen = new Pen(glyph, 1.6f))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                g.DrawArc(pen, cx - 8f, cy - 5.5f, 16f, 11f, 20f, 140f);
+                g.DrawArc(pen, cx - 8f, cy - 5.5f, 16f, 11f, 200f, 140f);
+                using (SolidBrush dot = new SolidBrush(glyph))
+                    g.FillEllipse(dot, cx - 2.2f, cy - 2.2f, 4.4f, 4.4f);
+                if (_cardsHidden)
+                    g.DrawLine(pen, cx - 9f, cy + 7.5f, cx + 9f, cy - 7.5f);
+            }
         }
 
         private void DrawGachaButton(Graphics g)
@@ -2020,28 +2160,29 @@ namespace WuWaSwitch
                 }
                 g.Restore(state);
 
-                DrawEmblem(g, rect.Right - 108f, rect.Top + 151f, a1, a2, active, selected, hover);
+                DrawEmblem(g, rect.Right - 98f, rect.Top + 176f, a1, a2, active, selected, hover);
 
                 string locale = region == Srv.China ? "CN   /   官方服务器" : "GLOBAL   /   海外官方服务器";
-                Draw.Text(g, locale, Fonts.Locale, Palette.Mix(a1, Palette.Text, selected ? 0.12f : 0.28f), rect.X + 30f, rect.Top + 28f);
+                Draw.Text(g, locale, Fonts.Locale, Palette.Mix(a1, Palette.Text, selected ? 0.12f : 0.28f), rect.X + 30f, rect.Top + 26f);
                 string title = region == Srv.China ? "国服" : "国际服";
-                Draw.Text(g, title, Fonts.CardTitle, Palette.Text, rect.X + 29f, rect.Top + 58f);
+                Draw.Text(g, title, Fonts.CardTitle, Palette.Text, rect.X + 29f, rect.Top + 52f);
                 string sub = region == Srv.China ? "国服官方启动器  ·  中国大陆区" : "国际服官方启动器  ·  海外区";
-                Draw.Text(g, sub, Fonts.CardSub, Palette.TextSoft, rect.X + 30f, rect.Top + 132f);
+                Draw.Text(g, sub, Fonts.CardSub, Palette.TextSoft, rect.X + 30f, rect.Top + 126f);
 
                 DrawBadge(g, rect, active, selected, a1, a2);
+                DrawRedeemPill(g, region, a1);
 
-                RectangleF divider = new RectangleF(rect.X + 30f, rect.Top + 183f, rect.Width - 60f, 1f);
+                RectangleF divider = new RectangleF(rect.X + 30f, rect.Top + 170f, rect.Width - 60f, 1f);
                 using (LinearGradientBrush line = new LinearGradientBrush(divider, Color.FromArgb(72, 91, 117, 158), Color.FromArgb(14, 91, 117, 158), 0f))
                     g.FillRectangle(line, divider);
 
                 string version = info != null && !String.IsNullOrEmpty(info.GameVersion) ? info.GameVersion : "--";
                 string tier = info != null ? GetLaunchTier(region).ToUpperInvariant() : "--";
                 string size = info != null && info.GameBytes > 0 ? (info.GameBytes / 1073741824.0).ToString("0.0") + " GB" : "--";
-                float statY = rect.Top + 198f;
+                float statY = rect.Top + 182f;
                 DrawStat(g, rect.X + 30f, statY, "游戏版本", version, a1, selected);
-                DrawStat(g, rect.X + 171f, statY, "画质资源", tier, a1, selected);
-                DrawStat(g, rect.X + 301f, statY, "占用空间", size, a1, selected);
+                DrawStat(g, rect.X + rect.Width * 0.326f, statY, "画质资源", tier, a1, selected);
+                DrawStat(g, rect.X + rect.Width * 0.574f, statY, "占用空间", size, a1, selected);
                 DrawIntegritySummary(g, rect, region, a1);
 
                 DrawIndicator(g, rect, active, selected, a1);
@@ -2133,6 +2274,36 @@ namespace WuWaSwitch
             }
         }
 
+        private void DrawRedeemPill(Graphics g, Srv region, Color accent)
+        {
+            RedeemCodeEntry entry = VisibleRedeemFor(region);
+            if (entry == null) return;
+            RectangleF r = RedeemRectFor(region);
+            int idx = IndexOf(region);
+            bool hover = _hoverRedeem == idx;
+            bool copied = _copiedRedeem == idx && DateTime.UtcNow < _copiedRedeemUntilUtc;
+            DateTime? exp = entry.ExpiresUtc;
+            bool expired = exp.HasValue && exp.Value < DateTime.UtcNow;
+            Color pillAccent = copied ? Palette.Success : (expired ? Palette.Amber : accent);
+            Color top = Palette.Mix(Color.FromArgb(22, 29, 47), Color.FromArgb(38, 46, 66), hover ? 0.65f : 0.28f);
+            Color bottom = Palette.Mix(Color.FromArgb(14, 20, 34), Color.FromArgb(25, 31, 48), hover ? 0.55f : 0.2f);
+            using (GraphicsPath path = Draw.RoundRect(r, 12f))
+            using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bottom, 90f))
+                g.FillPath(fill, path);
+            Draw.StrokeRounded(g, r, 12f, Palette.Alpha(pillAccent, (int)(hover ? 175 : 105)), 1f);
+
+            string label = copied ? "已复制 " + entry.Code : "兑换码 " + entry.Code;
+            Draw.Text(g, label, Fonts.Code, Palette.Mix(pillAccent, Palette.Text, 0.55f), r.X + 11f, r.Y + 5.5f);
+            string sub = copied ? "已复制到剪贴板 · 游戏内粘贴兑换" : RedeemCodeCatalog.FormatExpiry(entry, DateTime.Now);
+            Draw.Text(g, sub, Fonts.CodeExpiry, expired ? Palette.Amber : Palette.TextSoft, r.X + 11f, r.Y + 23.5f);
+            float ix = r.Right - 19f, iy = r.Y + 13f;
+            using (Pen pen = new Pen(Palette.Alpha(pillAccent, hover ? 235 : 165), 1.3f))
+            {
+                g.DrawRectangle(pen, ix - 5.5f, iy - 5.5f, 8f, 8f);
+                g.DrawRectangle(pen, ix - 2.5f, iy - 2.5f, 8f, 8f);
+            }
+        }
+
         private void DrawStat(Graphics g, float x, float y, string label, string value, Color accent, bool selected)
         {
             Draw.Text(g, label, Fonts.StatLabel, Palette.Muted, x, y);
@@ -2142,7 +2313,7 @@ namespace WuWaSwitch
         private void DrawIndicator(Graphics g, RectangleF rect, bool active, bool selected, Color accent)
         {
             float cx = rect.X + 35f;
-            float cy = rect.Top + 329f;
+            float cy = rect.Top + 284f;
             string label;
             Color textColor;
             bool filled = selected;
@@ -2266,7 +2437,7 @@ namespace WuWaSwitch
                 parts[i] = tier.ToUpperInvariant() + " " + IntegrityState(report);
             }
             Draw.Text(g, "资源校验  ·  " + String.Join("    ", parts), Fonts.Indicator,
-                Palette.Mix(accent, Palette.TextSoft, 0.45f), rect.X + 30f, rect.Top + 258f);
+                Palette.Mix(accent, Palette.TextSoft, 0.45f), rect.X + 30f, rect.Top + 238f);
         }
 
         private void DrawStatusPanel(Graphics g, Presentation p, double now)
@@ -2343,7 +2514,7 @@ namespace WuWaSwitch
             string tier = _status != null ? GetLaunchTier(_selected) : "uhd";
             string footHint = "直启 -krqlv=" + tier + "  ·  左起：预下载 / 启动器（绿勾=已备齐）";
             Draw.TextCenter(g, footHint, Fonts.Footer, Palette.Muted,
-                new RectangleF(660f, rect.Bottom + 8f, 456f, 20f));
+                new RectangleF(BaseW - 500f, rect.Bottom + 8f, 456f, 20f));
         }
 
         private void DrawSmallButton(Graphics g, Presentation p, RectangleF rect, string text, float hover, float press, bool enabled)
@@ -2426,24 +2597,31 @@ namespace WuWaSwitch
         {
             Color dotColor = _updateBadge ? Palette.Success : Palette.Amber;
             using (SolidBrush dot = new SolidBrush(Color.FromArgb(_updateBadge ? 220 : 156, dotColor)))
-                g.FillEllipse(dot, 45f, 816f, 5f, 5f);
+                g.FillEllipse(dot, 45f, 736f, 5f, 5f);
             string footerHint = String.IsNullOrEmpty(_updateHint)
                 ? "启动即自动核对官方版本  ·  更新由本软件完成" : _updateHint;
-            Draw.Text(g, footerHint, Fonts.Footer, _updateBadge ? Palette.Mix(Palette.Success, Palette.TextSoft, 0.35f) : Palette.Muted, 58f, 810f);
-            Draw.TextRight(g, "←  →  选择      Enter  启动      F5  刷新状态与账号", Fonts.Footer, Palette.Muted, 1116f, 810f);
+            Draw.Text(g, footerHint, Fonts.Footer, _updateBadge ? Palette.Mix(Palette.Success, Palette.TextSoft, 0.35f) : Palette.Muted, 58f, 730f);
+            Draw.TextRight(g, "←  →  选择      Enter  启动      F5  刷新状态与账号", Fonts.Footer, Palette.Muted, BaseW - 44f, 730f);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
             PointF p = DesignPoint(e.Location);
-            _hoverCard = _cnRect.Contains(p) ? 0 : (_glRect.Contains(p) ? 1 : -1);
+            _hoverCard = !_cardsHidden ? (_cnRect.Contains(p) ? 0 : (_glRect.Contains(p) ? 1 : -1)) : -1;
             _hoverClose = _closeRect.Contains(p);
             _hoverMin = _minRect.Contains(p);
-            _hoverGacha = _gachaRect.Contains(p) && !_busy;
-            _hoverLauncher = _launcherRect.Contains(p) && !_busy;
-            _hoverSettings = _settingsRect.Contains(p) && !_busy;
-            _hoverCleanup = _cleanupRect.Contains(p) && !_busy;
+            _hoverPure = _pureRect.Contains(p);
+            _hoverGacha = !_cardsHidden && _gachaRect.Contains(p) && !_busy;
+            _hoverLauncher = !_cardsHidden && _launcherRect.Contains(p) && !_busy;
+            _hoverSettings = !_cardsHidden && _settingsRect.Contains(p) && !_busy;
+            _hoverCleanup = !_cardsHidden && _cleanupRect.Contains(p) && !_busy;
+            _hoverRedeem = -1;
+            if (!_cardsHidden && !_busy)
+            {
+                if (VisibleRedeemFor(Srv.China) != null && RedeemRectFor(Srv.China).Contains(p)) _hoverRedeem = 0;
+                else if (VisibleRedeemFor(Srv.Global) != null && RedeemRectFor(Srv.Global).Contains(p)) _hoverRedeem = 1;
+            }
             _hoverAccount = false;
             _hoverAccountRefresh = _homeAccountRefreshRect.Contains(p) && !_accountBusy;
             _hoverTier = -1;
@@ -2457,7 +2635,8 @@ namespace WuWaSwitch
             _hoverPredownload = predownloadUnder;
             if (!buttonUnder && _pressButton) _pressButton = false;
             if (!predownloadUnder && _pressPredownload) _pressPredownload = false;
-            if (buttonUnder || predownloadUnder || _hoverGacha || _hoverLauncher || _hoverSettings || _hoverCleanup || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
+            if (buttonUnder || predownloadUnder || _hoverGacha || _hoverLauncher || _hoverSettings || _hoverCleanup ||
+                _hoverPure || _hoverRedeem >= 0 || _hoverAccountRefresh || _hoverTier >= 0 || _hoverCard >= 0 || _hoverClose || _hoverMin)
                 Cursor = Cursors.Hand;
             else if (p.Y < 104f)
                 Cursor = Cursors.SizeAll;
@@ -2479,6 +2658,9 @@ namespace WuWaSwitch
             _hoverLauncher = false;
             _hoverSettings = false;
             _hoverCleanup = false;
+            _hoverPure = false;
+            _hoverRedeem = -1;
+            _pressRedeem = -1;
             _hoverAccount = false;
             _hoverAccountRefresh = false;
             _hoverTier = -1;
@@ -2492,6 +2674,21 @@ namespace WuWaSwitch
             PointF p = DesignPoint(e.Location);
             if (_closeRect.Contains(p)) { MinimizeToBackground(); return; }
             if (_minRect.Contains(p)) { WindowState = FormWindowState.Minimized; return; }
+            if (_pureRect.Contains(p)) { ToggleCardsHidden(); return; }
+            if (_cardsHidden)
+            {
+                if (p.Y < 104f)
+                {
+                    NativeMethods.ReleaseCapture();
+                    NativeMethods.SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
+                }
+                return;
+            }
+            if (!_busy)
+            {
+                if (VisibleRedeemFor(Srv.China) != null && RedeemRectFor(Srv.China).Contains(p)) { _pressRedeem = 0; return; }
+                if (VisibleRedeemFor(Srv.Global) != null && RedeemRectFor(Srv.Global).Contains(p)) { _pressRedeem = 1; return; }
+            }
             if (PrimaryRect.Contains(p))
             {
                 if (BuildPresentation().Enabled) _pressButton = true;
@@ -2521,8 +2718,18 @@ namespace WuWaSwitch
             PointF p = DesignPoint(e.Location);
             bool launchPressed = _pressButton;
             bool predownloadPressed = _pressPredownload;
+            int redeemPressed = _pressRedeem;
             _pressButton = false;
             _pressPredownload = false;
+            _pressRedeem = -1;
+            if (redeemPressed >= 0)
+            {
+                Srv redeemRegion = redeemPressed == 0 ? Srv.China : Srv.Global;
+                RectangleF rr = RedeemRectFor(redeemRegion);
+                if (rr.Contains(p) && VisibleRedeemFor(redeemRegion) != null) CopyRedeem(redeemRegion);
+                return;
+            }
+            if (_cardsHidden) return;
             if (launchPressed && PrimaryRect.Contains(p))
             {
                 TriggerPrimary();
@@ -2559,6 +2766,7 @@ namespace WuWaSwitch
             {
                 RefreshStatus(true);
                 StartHomeAccountRefresh();
+                StartRedeemRefresh(true);
                 e.Handled = true;
             }
             else if (e.Control && e.KeyCode == Keys.Oemcomma)
@@ -2587,9 +2795,15 @@ namespace WuWaSwitch
                     TriggerPrimary();
                 }
             }
+            else if (e.KeyCode == Keys.H)
+            {
+                ToggleCardsHidden();
+                e.Handled = true;
+            }
             else if (e.KeyCode == Keys.Escape)
             {
-                WindowState = FormWindowState.Minimized;
+                if (_cardsHidden) ToggleCardsHidden();
+                else WindowState = FormWindowState.Minimized;
                 e.Handled = true;
             }
             else if (e.KeyCode == Keys.G)
@@ -2694,13 +2908,11 @@ namespace WuWaSwitch
         private void OpenGacha()
         {
             if (_busy) return;
-            bool sendToBackground = false;
             try
             {
                 using (GachaForm form = new GachaForm())
                 {
                     form.ShowDialog(this);
-                    sendToBackground = form.DockRequested;
                 }
             }
             catch (Exception ex)
@@ -2708,7 +2920,6 @@ namespace WuWaSwitch
                 _manager.Log("UI gacha error: " + ex);
                 ShowInfo("无法打开抽卡档案", ex.Message, MessageBoxIcon.Warning);
             }
-            if (sendToBackground) { MinimizeToBackground(); return; }
             Invalidate();
         }
 
@@ -3245,6 +3456,38 @@ namespace WuWaSwitch
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowTextLength(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int index);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern void SwitchToThisWindow(IntPtr hWnd, bool altTab);
+
         public static void EnableDpiAwareness()
         {
             try { SetProcessDPIAware(); } catch { }
@@ -3299,7 +3542,12 @@ namespace WuWaSwitch
             }
             if (args.Length >= 3 && args[0] == "--gacha-preview-mock")
             {
-                try { GachaForm.PreviewMock(args[1], args[2]); }
+                try
+                {
+                    int previewFilter;
+                    Int32.TryParse(args.Length >= 4 ? args[3] : "0", out previewFilter);
+                    GachaForm.PreviewMock(args[1], args[2], previewFilter, args.Length >= 5 ? args[4] : null);
+                }
                 catch (Exception ex) { File.WriteAllText(args[1] + ".error.txt", ex.ToString()); Environment.ExitCode = 1; }
                 return;
             }
@@ -3379,6 +3627,7 @@ namespace WuWaSwitch
                 }
                 return;
             }
+            if (!EnsureSingleInstance()) return;
             try
             {
                 Application.Run(new MainForm());
@@ -3388,6 +3637,83 @@ namespace WuWaSwitch
                 try { new Manager(ManagerOptions.Defaults()).Log("FATAL UI: " + ex); } catch { }
                 ModernMessageBox.Show("双服切换台遇到无法恢复的错误：\n\n" + ex.Message, "鸣潮 · 双服切换台", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private static Mutex _singleInstanceMutex;
+
+        // 主界面只允许运行一个实例：已存在时激活它的窗口并退出当前进程。
+        private static bool EnsureSingleInstance()
+        {
+            bool createdNew;
+            try
+            {
+                _singleInstanceMutex = new Mutex(true, @"Local\WuWaSwitch.SingleInstance.v1", out createdNew);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // 已有实例以更高权限运行，同样视为已存在
+                createdNew = false;
+                _singleInstanceMutex = null;
+            }
+            if (createdNew) return true;
+            if (_singleInstanceMutex != null)
+            {
+                _singleInstanceMutex.Dispose();
+                _singleInstanceMutex = null;
+            }
+            if (!ActivateRunningInstance())
+            {
+                try
+                {
+                    MessageBox.Show("双服切换台已经在运行中。", "鸣潮 · 双服切换台", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private static bool ActivateRunningInstance()
+        {
+            try
+            {
+                int currentId = Process.GetCurrentProcess().Id;
+                string name = Process.GetCurrentProcess().ProcessName;
+                HashSet<int> targets = new HashSet<int>();
+                foreach (Process p in Process.GetProcessesByName(name))
+                {
+                    using (p)
+                    {
+                        if (p.Id != currentId) targets.Add(p.Id);
+                    }
+                }
+                if (targets.Count == 0) return false;
+                IntPtr found = IntPtr.Zero;
+                for (int attempt = 0; attempt < 15 && found == IntPtr.Zero; attempt++)
+                {
+                    IntPtr hidden = IntPtr.Zero;
+                    NativeMethods.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                    {
+                        uint pid;
+                        NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
+                        if (!targets.Contains((int)pid)) return true;
+                        if (NativeMethods.GetWindow(hWnd, 4) != IntPtr.Zero) return true;
+                        if (NativeMethods.GetWindowTextLength(hWnd) == 0) return true;
+                        // WS_EX_TOOLWINDOW：.NET 的 BroadcastEventWindow 等隐藏辅助窗口，不能拿去激活
+                        if ((NativeMethods.GetWindowLong(hWnd, -20) & 0x80) != 0) return true;
+                        if (NativeMethods.IsWindowVisible(hWnd)) { found = hWnd; return false; }
+                        if (hidden == IntPtr.Zero) hidden = hWnd;
+                        return true;
+                    }, IntPtr.Zero);
+                    if (found == IntPtr.Zero) found = hidden;
+                    if (found == IntPtr.Zero) Thread.Sleep(200);
+                }
+                if (found == IntPtr.Zero) return false;
+                if (NativeMethods.IsIconic(found)) NativeMethods.ShowWindow(found, 9);
+                else NativeMethods.ShowWindow(found, 5);
+                if (!NativeMethods.SetForegroundWindow(found)) NativeMethods.SwitchToThisWindow(found, true);
+                return true;
+            }
+            catch { return false; }
         }
 
         private static int RunElevatedKillHelper(string resultFile)

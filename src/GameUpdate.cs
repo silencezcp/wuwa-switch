@@ -30,8 +30,8 @@ namespace WuWaSwitch
         private const int WM_NCLBUTTONDOWN = 0xA1;
         private const int HTCAPTION = 0x2;
 
-        private const float DesignW = 560f;
-        private const float DesignH = 368f;
+        private const float DesignW = 1280f;
+        private const float DesignH = 760f;
         private const long PreviewTotal = (long)(61.21d * 1073741824d);
 
         private struct SpeedSample
@@ -133,12 +133,12 @@ namespace WuWaSwitch
             _w = S(DesignW);
             _h = S(DesignH);
 
-            _fontState = MakeFont(17.5f, FontStyle.Bold, _scale);
-            _fontPercent = MakeFont(26f, FontStyle.Bold, _scale);
-            _fontMeta = MakeFont(12.5f, FontStyle.Regular, _scale);
-            _fontSmall = MakeFont(11f, FontStyle.Regular, _scale);
-            _fontButton = MakeFont(12.5f, FontStyle.Bold, _scale);
-            _fontLog = MakeFont(12f, FontStyle.Regular, _scale);
+            _fontState = MakeFont(24f, FontStyle.Bold, _scale);
+            _fontPercent = MakeFont(40f, FontStyle.Bold, _scale);
+            _fontMeta = MakeFont(15f, FontStyle.Regular, _scale);
+            _fontSmall = MakeFont(13f, FontStyle.Regular, _scale);
+            _fontButton = MakeFont(14f, FontStyle.Bold, _scale);
+            _fontLog = MakeFont(13.5f, FontStyle.Regular, _scale);
 
             _sourceText = SourceLine("正在检测本地预下载缓存…");
             _logLines.Add("正在核对官方 index.json 与本地版本…");
@@ -222,12 +222,12 @@ namespace WuWaSwitch
 
         private RectangleF CloseRect()
         {
-            return new RectangleF(_w - S(46f), S(16f), S(28f), S(28f));
+            return new RectangleF(_w - S(60f), S(24f), S(34f), S(34f));
         }
 
         private RectangleF ButtonRect()
         {
-            return new RectangleF(_w - S(122f), _h - S(50f), S(94f), S(34f));
+            return new RectangleF(_w - S(56f) - S(130f), _h - S(76f), S(130f), S(44f));
         }
 
         private string SourceLine(string detail)
@@ -796,49 +796,49 @@ namespace WuWaSwitch
             Draw.StrokeRounded(g, new RectangleF(0.6f, 0.6f, _w - 1.2f, _h - 1.2f), S(20f), Palette.Alpha(accent, 96), 1.1f);
 
             // Badge: spinning download glyph while working, green check when complete, red cross on failure.
-            RectangleF badge = new RectangleF(S(28f), S(22f), S(38f), S(38f));
+            RectangleF badge = new RectangleF(S(56f), S(30f), S(48f), S(48f));
             float bx = badge.X + badge.Width / 2f, by = badge.Y + badge.Height / 2f;
-            Draw.FillGlow(g, bx, by, S(34f), accent, 48);
-            Draw.FillRounded(g, badge, S(19f), Palette.Alpha(accent, 30));
-            Draw.StrokeRounded(g, badge, S(19f), Palette.Alpha(accent, 150), 1.15f);
+            Draw.FillGlow(g, bx, by, S(42f), accent, 48);
+            Draw.FillRounded(g, badge, S(24f), Palette.Alpha(accent, 30));
+            Draw.StrokeRounded(g, badge, S(24f), Palette.Alpha(accent, 150), 1.15f);
             if (_working)
             {
                 using (Pen spin = new Pen(Palette.Alpha(accent, 165), S(1.8f)))
                 {
                     spin.StartCap = LineCap.Round; spin.EndCap = LineCap.Round;
-                    RectangleF arcRect = RectangleF.Inflate(badge, S(3.5f), S(3.5f));
+                    RectangleF arcRect = RectangleF.Inflate(badge, S(4f), S(4f));
                     float start = (float)((now * 170.0) % 360.0);
                     g.DrawArc(spin, arcRect, start, 92f);
                 }
-                DrawDownloadGlyph(g, bx, by, S(1f), Palette.Mix(accent, Color.White, 0.35f));
+                DrawDownloadGlyph(g, bx, by, S(1.25f), Palette.Mix(accent, Color.White, 0.35f));
             }
             else if (_success)
             {
-                using (Pen check = new Pen(Palette.Success, S(2.6f)))
+                using (Pen check = new Pen(Palette.Success, S(3.0f)))
                 {
                     check.StartCap = LineCap.Round; check.EndCap = LineCap.Round; check.LineJoin = LineJoin.Round;
                     g.DrawLines(check, new PointF[]
                     {
-                        new PointF(bx - S(8f), by + S(1f)),
-                        new PointF(bx - S(2.5f), by + S(6.5f)),
-                        new PointF(bx + S(8.5f), by - S(6f))
+                        new PointF(bx - S(10f), by + S(1f)),
+                        new PointF(bx - S(3f), by + S(8f)),
+                        new PointF(bx + S(10.5f), by - S(7f))
                     });
                 }
             }
             else
             {
-                using (Pen cross = new Pen(Palette.Danger, S(2.4f)))
+                using (Pen cross = new Pen(Palette.Danger, S(2.8f)))
                 {
                     cross.StartCap = LineCap.Round; cross.EndCap = LineCap.Round;
-                    g.DrawLine(cross, bx - S(6f), by - S(6f), bx + S(6f), by + S(6f));
-                    g.DrawLine(cross, bx + S(6f), by - S(6f), bx - S(6f), by + S(6f));
+                    g.DrawLine(cross, bx - S(7.5f), by - S(7.5f), bx + S(7.5f), by + S(7.5f));
+                    g.DrawLine(cross, bx + S(7.5f), by - S(7.5f), bx - S(7.5f), by + S(7.5f));
                 }
             }
 
             // Stage title + big percentage.
             Color stageColor = _working ? TextColor : (_success ? Palette.Success : Palette.Danger);
             using (SolidBrush stateBrush = new SolidBrush(stageColor))
-                g.DrawString(_stage, _fontState, stateBrush, S(78f), S(20f), StringFormat.GenericTypographic);
+                g.DrawString(_stage, _fontState, stateBrush, S(120f), S(28f), StringFormat.GenericTypographic);
             string percentText = _hasProgress
                 ? (_displayFraction * 100d).ToString("0.00", CultureInfo.InvariantCulture) + "%"
                 : "--";
@@ -847,7 +847,7 @@ namespace WuWaSwitch
             {
                 far.Alignment = StringAlignment.Far;
                 far.LineAlignment = StringAlignment.Center;
-                g.DrawString(percentText, _fontPercent, percentBrush, new RectangleF(0f, S(12f), _w - S(56f), S(46f)), far);
+                g.DrawString(percentText, _fontPercent, percentBrush, new RectangleF(0f, S(20f), _w - S(68f), S(62f)), far);
             }
 
             // Top-right close glyph.
@@ -859,8 +859,8 @@ namespace WuWaSwitch
             using (Pen pen = new Pen(cc, S(1.55f)))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
-                g.DrawLine(pen, cx - S(4.6f), cy - S(4.6f), cx + S(4.6f), cy + S(4.6f));
-                g.DrawLine(pen, cx + S(4.6f), cy - S(4.6f), cx - S(4.6f), cy + S(4.6f));
+                g.DrawLine(pen, cx - S(5.4f), cy - S(5.4f), cx + S(5.4f), cy + S(5.4f));
+                g.DrawLine(pen, cx + S(5.4f), cy - S(5.4f), cx - S(5.4f), cy + S(5.4f));
             }
 
             // Context + source line.
@@ -870,14 +870,14 @@ namespace WuWaSwitch
                 srcFmt.Trimming = StringTrimming.EllipsisCharacter;
                 srcFmt.FormatFlags |= StringFormatFlags.NoWrap;
                 g.DrawString(_sourceText ?? "", _fontSmall, srcBrush,
-                    new RectangleF(S(78f), S(47f), _w - S(106f), S(20f)), srcFmt);
+                    new RectangleF(S(120f), S(68f), _w - S(176f), S(24f)), srcFmt);
             }
 
             // Rounded progress track with gradient fill + moving sheen (or an indeterminate sweep).
-            RectangleF track = new RectangleF(S(28f), S(78f), _w - S(56f), S(8f));
-            Draw.FillRounded(g, track, S(4f), Track);
+            RectangleF track = new RectangleF(S(56f), S(120f), _w - S(112f), S(12f));
+            Draw.FillRounded(g, track, S(6f), Track);
             float fraction = _hasProgress ? (float)Math.Max(0d, Math.Min(1d, _displayFraction)) : 0f;
-            using (GraphicsPath clip = Draw.RoundRect(track, S(4f)))
+            using (GraphicsPath clip = Draw.RoundRect(track, S(6f)))
             {
                 GraphicsState saved = g.Save();
                 g.SetClip(clip, CombineMode.Intersect);
@@ -895,7 +895,7 @@ namespace WuWaSwitch
                     }
                     if (_working)
                     {
-                        float sheenW = S(110f);
+                        float sheenW = S(180f);
                         float travel = track.Width + sheenW;
                         float sx = track.X + (float)((now * 0.42) % 1.0) * travel - sheenW;
                         RectangleF band = new RectangleF(sx, track.Y, Math.Min(sheenW, fillW), track.Height);
@@ -917,20 +917,20 @@ namespace WuWaSwitch
                     float bandW = track.Width * 0.32f;
                     float travel = track.Width + bandW;
                     float sx = track.X + (float)((now * 0.55) % 1.0) * travel - bandW;
-                    Draw.FillRounded(g, new RectangleF(sx, track.Y, bandW, track.Height), S(4f), Palette.Alpha(accent, 150));
+                    Draw.FillRounded(g, new RectangleF(sx, track.Y, bandW, track.Height), S(6f), Palette.Alpha(accent, 150));
                 }
                 g.Restore(saved);
             }
-            Draw.StrokeRounded(g, track, S(4f), Color.FromArgb(28, 36, 56), 1f);
+            Draw.StrokeRounded(g, track, S(6f), Color.FromArgb(28, 36, 56), 1f);
 
             // ETA row + smoothed speed / transferred bytes.
-            float rowY = S(104f);
-            using (Pen cp = new Pen(Muted, S(1.35f)))
+            float rowY = S(164f);
+            using (Pen cp = new Pen(Muted, S(1.7f)))
             {
-                RectangleF clock = new RectangleF(S(28f), rowY - S(1f), S(14f), S(14f));
+                RectangleF clock = new RectangleF(S(56f), rowY - S(1f), S(20f), S(20f));
                 g.DrawEllipse(cp, clock);
-                g.DrawLine(cp, clock.X + S(7f), clock.Y + S(3.2f), clock.X + S(7f), clock.Y + S(7f));
-                g.DrawLine(cp, clock.X + S(7f), clock.Y + S(7f), clock.X + S(10f), clock.Y + S(8.6f));
+                g.DrawLine(cp, clock.X + S(10f), clock.Y + S(4.6f), clock.X + S(10f), clock.Y + S(10f));
+                g.DrawLine(cp, clock.X + S(10f), clock.Y + S(10f), clock.X + S(14.4f), clock.Y + S(12.4f));
             }
             using (SolidBrush metaBrush = new SolidBrush(Muted))
             using (SolidBrush valueBrush = new SolidBrush(Palette.TextSoft))
@@ -943,14 +943,14 @@ namespace WuWaSwitch
                     etaText = ResourcePackDownloader.FormatEta(Math.Max(0L, _totalBytes - _doneBytes), _speedBytesPerSec);
                 else
                     etaText = "预计剩余 --:--:--";
-                g.DrawString(etaText, _fontMeta, valueBrush, S(50f), rowY - S(2f), typo);
+                g.DrawString(etaText, _fontMeta, valueBrush, S(92f), rowY - S(3f), typo);
 
-                float speedY = S(130f);
-                DrawDownloadGlyphSmall(g, S(32.5f), speedY + S(8f), S(1f), accent);
+                float speedY = S(206f);
+                DrawDownloadGlyphSmall(g, S(65f), speedY + S(10f), S(1.4f), accent);
                 string speedText = _speedBytesPerSec > 0
                     ? ResourcePackDownloader.FormatSpeed(_speedBytesPerSec)
                     : "--";
-                float sx = S(50f);
+                float sx = S(92f);
                 g.DrawString(speedText, _fontMeta, valueBrush, sx, speedY, typo);
                 float speedW = g.MeasureString(speedText, _fontMeta, 1000, typo).Width;
                 string detail;
@@ -967,20 +967,20 @@ namespace WuWaSwitch
             }
 
             // Log panel.
-            float panelY = S(158f);
-            float panelH = _h - panelY - S(64f);
-            RectangleF panel = new RectangleF(S(28f), panelY, _w - S(56f), panelH);
-            Draw.FillRounded(g, panel, S(14f), Panel);
-            Draw.StrokeRounded(g, panel, S(14f), Palette.Alpha(Palette.Faint, 72), 1f);
-            float pad = S(12f);
-            float lineH = S(19f);
+            float panelY = S(250f);
+            float panelH = _h - panelY - S(104f);
+            RectangleF panel = new RectangleF(S(56f), panelY, _w - S(112f), panelH);
+            Draw.FillRounded(g, panel, S(16f), Panel);
+            Draw.StrokeRounded(g, panel, S(16f), Palette.Alpha(Palette.Faint, 72), 1f);
+            float pad = S(18f);
+            float lineH = S(24f);
             float logW = panel.Width - pad * 2f;
             if (_logBuiltVersion != _logVersion || Math.Abs(_wrappedWidth - logW) > 0.5f)
             {
                 RebuildWrappedLines(g, logW);
                 _wrappedWidth = logW;
             }
-            using (GraphicsPath logClip = Draw.RoundRect(panel, S(14f)))
+            using (GraphicsPath logClip = Draw.RoundRect(panel, S(16f)))
             {
                 GraphicsState saved = g.Save();
                 g.SetClip(logClip, CombineMode.Intersect);
@@ -1013,15 +1013,15 @@ namespace WuWaSwitch
             }
 
             // Footer status + divider.
-            float dividerY = _h - S(58f);
+            float dividerY = _h - S(86f);
             using (Pen line = new Pen(Palette.Alpha(Palette.Faint, 110), 1f))
-                g.DrawLine(line, S(28f), dividerY, _w - S(28f), dividerY);
+                g.DrawLine(line, S(56f), dividerY, _w - S(56f), dividerY);
             using (SolidBrush footBrush = new SolidBrush(Palette.Mix(Muted, TextColor, 0.12f)))
             using (StringFormat footFmt = new StringFormat(StringFormat.GenericTypographic))
             {
                 footFmt.Trimming = StringTrimming.EllipsisCharacter;
                 footFmt.FormatFlags |= StringFormatFlags.NoWrap;
-                RectangleF footRect = new RectangleF(S(28f), _h - S(42f), _w - S(160f), S(24f));
+                RectangleF footRect = new RectangleF(S(56f), _h - S(72f), _w - S(56f + 240f), S(28f));
                 g.DrawString(_footerText ?? "", _fontSmall, footBrush, footRect, footFmt);
             }
 
@@ -1030,7 +1030,7 @@ namespace WuWaSwitch
             float pressOffset = _buttonPress * S(1.2f);
             RectangleF drawButton = new RectangleF(button.X, button.Y + pressOffset, button.Width, button.Height);
             Color btnAccent = _success && _finished ? Palette.Success : accent;
-            using (GraphicsPath bp = Draw.RoundRect(drawButton, S(17f)))
+            using (GraphicsPath bp = Draw.RoundRect(drawButton, S(22f)))
             {
                 using (LinearGradientBrush fill = new LinearGradientBrush(drawButton,
                     Palette.Alpha(Palette.Mix(btnAccent, Color.White, 0.12f), (int)(44f + _buttonHover * 34f)),

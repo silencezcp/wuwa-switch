@@ -120,10 +120,10 @@ namespace WuWaSwitch
                 default: _accent = Palette.GlB; _glyph = "i"; break;
             }
 
-            _titleFont = Make(18f, FontStyle.Bold, s);
-            _bodyFont = Make(13.5f, FontStyle.Regular, s);
-            _buttonFont = Make(13.5f, FontStyle.Bold, s);
-            _glyphFont = Make(21f, FontStyle.Bold, s);
+            _titleFont = Make(24f, FontStyle.Bold, s);
+            _bodyFont = Make(15f, FontStyle.Regular, s);
+            _buttonFont = Make(15f, FontStyle.Bold, s);
+            _glyphFont = Make(28f, FontStyle.Bold, s);
 
             _defaultSlot = defaultButton == MessageBoxDefaultButton.Button3 ? 3 :
                 defaultButton == MessageBoxDefaultButton.Button2 ? 2 : 1;
@@ -157,40 +157,32 @@ namespace WuWaSwitch
                     break;
             }
 
-            float baseWidth = 470f;
-            if (_text.Length > 240) baseWidth = 700f;
-            else if (_text.Length > 120) baseWidth = 620f;
-            else if (_text.Length > 60) baseWidth = 550f;
-            Rectangle area = Screen.PrimaryScreen.WorkingArea;
-            _w = Math.Min(baseWidth * s, area.Width * 0.86f);
+            _w = 1280f * s;
+            _h = 760f * s;
 
-            float textWidth = _w - 64f * s;
+            float textWidth = _w - 120f * s;
             using (Graphics measure = Graphics.FromHwnd(IntPtr.Zero))
             using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
             {
                 SizeF size = measure.MeasureString(_text, _bodyFont, (int)Math.Round(textWidth), sf);
-                _textHeight = Math.Max(24f * s, size.Height);
-                _contentHeight = Math.Max(40f * s, size.Height + 30f * s);
+                _textHeight = Math.Max(28f * s, size.Height);
             }
-            float viewHeight = Clamp(_contentHeight, 76f * s, area.Height * 0.58f);
-            _h = 78f * s + viewHeight + 80f * s;
-            _h = Math.Min(_h, area.Height * 0.9f);
-            viewHeight = _h - 78f * s - 80f * s;
+            _contentHeight = Math.Max(48f * s, _textHeight + 32f * s);
 
-            _badgeRect = new RectangleF(28f * s, 22f * s, 40f * s, 40f * s);
-            _closeRect = new RectangleF(_w - 46f * s, 22f * s, 30f * s, 30f * s);
-            _contentRect = new RectangleF(32f * s, 88f * s, textWidth, viewHeight - 20f * s);
-            float footerY = _h - 80f * s;
+            _badgeRect = new RectangleF(56f * s, 30f * s, 48f * s, 48f * s);
+            _closeRect = new RectangleF(_w - 60f * s, 24f * s, 34f * s, 34f * s);
+            _contentRect = new RectangleF(60f * s, 128f * s, textWidth, 520f * s);
+            float footerY = _h - 100f * s;
 
-            float right = _w - 28f * s;
+            float right = _w - 56f * s;
             for (int i = _buttons.Count - 1; i >= 0; i--)
             {
                 DlgButton b = _buttons[i];
                 float width;
                 using (Graphics measure = Graphics.FromHwnd(IntPtr.Zero))
-                    width = Math.Max(112f * s, measure.MeasureString(b.Text, _buttonFont, 1000, StringFormat.GenericTypographic).Width + 44f * s);
-                b.Rect = new RectangleF(right - width, footerY + 19f * s, width, 42f * s);
-                right -= width + 12f * s;
+                    width = Math.Max(150f * s, measure.MeasureString(b.Text, _buttonFont, 1000, StringFormat.GenericTypographic).Width + 64f * s);
+                b.Rect = new RectangleF(right - width, footerY + 22f * s, width, 48f * s);
+                right -= width + 14f * s;
             }
 
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
@@ -381,12 +373,12 @@ namespace WuWaSwitch
 
             // Accent badge
             Draw.FillGlow(g, _badgeRect.X + _badgeRect.Width / 2f, _badgeRect.Y + _badgeRect.Height / 2f,
-                36f * s, _accent, 62);
-            Draw.FillRounded(g, _badgeRect, 20f * s, Palette.Alpha(_accent, 36));
-            Draw.StrokeRounded(g, _badgeRect, 20f * s, Palette.Alpha(_accent, 175), 1.2f);
+                46f * s, _accent, 62);
+            Draw.FillRounded(g, _badgeRect, 24f * s, Palette.Alpha(_accent, 36));
+            Draw.StrokeRounded(g, _badgeRect, 24f * s, Palette.Alpha(_accent, 175), 1.25f);
             Draw.TextCenter(g, _glyph, _glyphFont, _accent, _badgeRect);
 
-            RectangleF titleRect = new RectangleF(82f * s, 19f * s, _w - 82f * s - 58f * s, 46f * s);
+            RectangleF titleRect = new RectangleF(120f * s, 26f * s, _w - 120f * s - 84f * s, 56f * s);
             using (SolidBrush brush = new SolidBrush(Palette.Text))
             using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
             {
@@ -397,19 +389,19 @@ namespace WuWaSwitch
 
             // Close glyph
             if (_closeHover > 0.01f)
-                Draw.FillRounded(g, _closeRect, 15f * s, Palette.Alpha(Palette.Danger, (int)(30f + _closeHover * 80f)));
+                Draw.FillRounded(g, _closeRect, 17f * s, Palette.Alpha(Palette.Danger, (int)(30f + _closeHover * 80f)));
             Color closeColor = Palette.Mix(Palette.Muted, Palette.Danger, _closeHover * 0.85f);
             float cx = _closeRect.X + _closeRect.Width / 2f, cy = _closeRect.Y + _closeRect.Height / 2f;
-            using (Pen pen = new Pen(closeColor, 1.6f))
+            using (Pen pen = new Pen(closeColor, 1.8f * s))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
-                g.DrawLine(pen, cx - 5f * s, cy - 5f * s, cx + 5f * s, cy + 5f * s);
-                g.DrawLine(pen, cx + 5f * s, cy - 5f * s, cx - 5f * s, cy + 5f * s);
+                g.DrawLine(pen, cx - 5.6f * s, cy - 5.6f * s, cx + 5.6f * s, cy + 5.6f * s);
+                g.DrawLine(pen, cx + 5.6f * s, cy - 5.6f * s, cx - 5.6f * s, cy + 5.6f * s);
             }
 
-            float headerLine = 78f * s;
+            float headerLine = 104f * s;
             using (Pen pen = new Pen(Palette.Alpha(Palette.Faint, 120), 1f))
-                g.DrawLine(pen, 28f * s, headerLine, _w - 28f * s, headerLine);
+                g.DrawLine(pen, 56f * s, headerLine, _w - 56f * s, headerLine);
 
             // Body text (clipped + scrollable)
             g.SetClip(_contentRect);
@@ -426,15 +418,15 @@ namespace WuWaSwitch
             if (maxScroll > 4f * s)
             {
                 float track = _contentRect.Height;
-                float thumb = Math.Max(30f * s, track * (track / (_textHeight + 8f * s)));
+                float thumb = Math.Max(36f * s, track * (track / (_textHeight + 8f * s)));
                 float y = _contentRect.Y + (track - thumb) * (_scroll / maxScroll);
-                Draw.FillRounded(g, new RectangleF(_w - 14f * s, y, 4f * s, thumb), 2f * s,
+                Draw.FillRounded(g, new RectangleF(_w - 38f * s, y, 5f * s, thumb), 2.5f * s,
                     Palette.Alpha(_accent, 160));
             }
 
-            float footerY = _h - 80f * s;
+            float footerY = _h - 100f * s;
             using (Pen pen = new Pen(Palette.Alpha(Palette.Faint, 90), 1f))
-                g.DrawLine(pen, 28f * s, footerY + 0.5f, _w - 28f * s, footerY + 0.5f);
+                g.DrawLine(pen, 56f * s, footerY + 0.5f, _w - 56f * s, footerY + 0.5f);
 
             foreach (DlgButton b in _buttons) DrawButton(g, b);
         }
@@ -448,24 +440,24 @@ namespace WuWaSwitch
             {
                 Color c1 = Palette.Mix(_accent, Color.White, 0.04f + b.Hover * 0.14f);
                 Color c2 = Palette.Mix(Palette.Mix(_accent, Palette.GlB, 0.38f), Color.White, b.Hover * 0.1f);
-                using (GraphicsPath path = Draw.RoundRect(r, 12f * s))
+                using (GraphicsPath path = Draw.RoundRect(r, 16f * s))
                 using (LinearGradientBrush fill = new LinearGradientBrush(r, c1, c2, 90f))
                     g.FillPath(fill, path);
                 Draw.FillGlow(g, r.X + r.Width / 2f, r.Bottom, r.Width * 0.62f, _accent,
                     (int)(14f + b.Hover * 24f));
-                Draw.StrokeRounded(g, r, 12f * s, Palette.Alpha(Color.White, (int)(50f + b.Hover * 70f)), 1f);
+                Draw.StrokeRounded(g, r, 16f * s, Palette.Alpha(Color.White, (int)(50f + b.Hover * 70f)), 1f);
                 label = Color.FromArgb(10, 16, 30);
             }
             else
             {
-                Draw.FillRounded(g, r, 12f * s, Palette.Alpha(Palette.Text, (int)(16f + b.Hover * 24f)));
-                Draw.StrokeRounded(g, r, 12f * s, Palette.Alpha(Palette.Text, (int)(48f + b.Hover * 90f)), 1f);
+                Draw.FillRounded(g, r, 16f * s, Palette.Alpha(Palette.Text, (int)(16f + b.Hover * 24f)));
+                Draw.StrokeRounded(g, r, 16f * s, Palette.Alpha(Palette.Text, (int)(48f + b.Hover * 90f)), 1f);
                 label = Palette.Mix(Palette.TextSoft, Palette.Text, b.Hover);
             }
             if (b.Slot == _defaultSlot)
             {
-                RectangleF ring = RectangleF.Inflate(r, 3f * s, 3f * s);
-                Draw.StrokeRounded(g, ring, 15f * s, Palette.Alpha(_accent, 105), 1.1f);
+                RectangleF ring = RectangleF.Inflate(r, 3.5f * s, 3.5f * s);
+                Draw.StrokeRounded(g, ring, 19.5f * s, Palette.Alpha(_accent, 105), 1.1f);
             }
             Draw.TextCenter(g, b.Text, _buttonFont, label, r);
         }
@@ -491,7 +483,7 @@ namespace WuWaSwitch
             if (e.Button != MouseButtons.Left) return;
             _pressIndex = Hit(e.Location);
             _pressClose = _closeRect.Contains(e.Location);
-            if (_pressIndex < 0 && !_pressClose && e.Y < 78f * _scale)
+            if (_pressIndex < 0 && !_pressClose && e.Y < 104f * _scale)
             {
                 ReleaseCapture();
                 SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);

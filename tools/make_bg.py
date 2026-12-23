@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "assets" / "bg" / "official-bg.bin"
-WIDTH, HEIGHT, FPS, QUALITY = 896, 532, 8, 6
+WIDTH, HEIGHT, FPS, QUALITY = 2048, 1216, 12, 3
 
 
 def find_ffmpeg() -> str:

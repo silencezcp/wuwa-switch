@@ -18,8 +18,8 @@ namespace WuWaSwitch
     /// </summary>
     internal sealed class TierCleanupForm : Form
     {
-        private const float BaseW = 920f;
-        private const float BaseH = 610f;
+        private const float BaseW = 1280f;
+        private const float BaseH = 760f;
         private static readonly string[] TierNames = { "uhd", "hd", "sd" };
         private static readonly string[] TierUpper = { "UHD", "HD", "SD" };
 
@@ -232,13 +232,13 @@ namespace WuWaSwitch
 
         private static RectangleF CardRect(int slot)
         {
-            return new RectangleF(38f + slot * 430f, 100f, 414f, 428f);
+            return new RectangleF(40f + slot * 608f, 108f, 592f, 430f);
         }
 
         private static RectangleF RowRect(int slot, int tier)
         {
             RectangleF card = CardRect(slot);
-            return new RectangleF(card.X + 14f, card.Y + 62f + tier * 118f, card.Width - 28f, 110f);
+            return new RectangleF(card.X + 14f, card.Y + 64f + tier * 118f, card.Width - 28f, 110f);
         }
 
         private static RectangleF DeleteRect(int slot, int tier)
@@ -248,8 +248,8 @@ namespace WuWaSwitch
         }
 
         private static RectangleF CloseRect() { return new RectangleF(BaseW - 58f, 24f, 38f, 38f); }
-        private static RectangleF RefreshRect() { return new RectangleF(BaseW - 40f - 92f * 2f - 10f, 546f, 92f, 40f); }
-        private static RectangleF BottomCloseRect() { return new RectangleF(BaseW - 40f - 92f, 546f, 92f, 40f); }
+        private static RectangleF RefreshRect() { return new RectangleF(BaseW - 40f - 92f * 2f - 10f, 634f, 92f, 40f); }
+        private static RectangleF BottomCloseRect() { return new RectangleF(BaseW - 40f - 92f, 634f, 92f, 40f); }
 
         private static Color TierColor(int tier)
         {
@@ -490,9 +490,9 @@ namespace WuWaSwitch
             using (LinearGradientBrush bg = new LinearGradientBrush(full,
                 Color.FromArgb(10, 15, 29), Color.FromArgb(6, 10, 20), 112f))
                 g.FillRectangle(bg, full);
-            Draw.FillGlow(g, 96f, 138f, 380f, Palette.CnA, 22);
-            Draw.FillGlow(g, 824f, 150f, 410f, Palette.GlA, 22);
-            Draw.FillGlow(g, 460f, 600f, 420f, Palette.Amber, 11);
+            Draw.FillGlow(g, 120f, 160f, 440f, Palette.CnA, 22);
+            Draw.FillGlow(g, 1160f, 170f, 470f, Palette.GlA, 22);
+            Draw.FillGlow(g, 640f, 720f, 480f, Palette.Amber, 11);
 
             DrawHeader(g);
             for (int s = 0; s < 2; s++) DrawSlotCard(g, s);
@@ -668,15 +668,15 @@ namespace WuWaSwitch
         {
             string status = _statusMessage ?? "";
             Color statusColor = _statusError ? Danger : (_statusSuccess ? Success : Palette.Muted);
-            float maxWidth = 650f;
+            float maxWidth = 900f;
             using (StringFormat typo = new StringFormat(StringFormat.GenericTypographic))
             {
                 while (status.Length > 6 && g.MeasureString(status, SmallFont, 2000, typo).Width > maxWidth)
                     status = status.Substring(0, status.Length - 2);
             }
             if (status != _statusMessage) status += "…";
-            Draw.Text(g, status, SmallFont, statusColor, 40f, 548f);
-            Draw.Text(g, "删除不可恢复，需重新下载  ·  必须先退出游戏 / 官方启动器 / 更新器  ·  F5 刷新", TinyFont, Palette.Muted, 40f, 574f);
+            Draw.Text(g, status, SmallFont, statusColor, 40f, 638f);
+            Draw.Text(g, "删除不可恢复，需重新下载  ·  必须先退出游戏 / 官方启动器 / 更新器  ·  F5 刷新", TinyFont, Palette.Muted, 40f, 666f);
 
             RectangleF refresh = RefreshRect();
             float rh = _busy ? 0f : _refreshHover;

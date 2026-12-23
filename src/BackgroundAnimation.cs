@@ -11,13 +11,13 @@ namespace WuWaSwitch
 {
     /// <summary>
     /// Official launcher animated background. The clip published by the official launcher CDN
-    /// (H.264, 15 s seamless loop) is packed as 8 fps JPEG frames into one embedded resource.
-    /// Frames are decoded lazily with a small LRU cache on a background worker so the UI only
-    /// pays one JPEG decode ahead of playback and never holds the whole loop in memory.
+    /// (H.264, 12 s seamless loop) is packed at native 2048x1216 / 12 fps high-quality JPEG frames
+    /// into one embedded resource. Frames are decoded lazily with a small LRU cache on a background
+    /// worker so the UI only pays one JPEG decode ahead of playback and never holds the whole loop.
     /// </summary>
     internal sealed class BackgroundAnimation : IDisposable
     {
-        private const int CacheLimit = 10;
+        private const int CacheLimit = 12;
         private readonly byte[] _pack;
         private readonly long[] _offsets;
         private readonly int[] _lengths;
@@ -214,7 +214,7 @@ namespace WuWaSwitch
             return new RectangleF(0f, (_height - h) / 2f, _width, h);
         }
 
-        private static void DrawFrame(Graphics g, Bitmap frame, RectangleF dest, RectangleF src, float opacity)
+        private static void DrawFrame(Graphics g, Bitmap frame, RectangleF dest, RectangleF src)
         {
             PointF[] points = new PointF[]
             {
@@ -222,21 +222,26 @@ namespace WuWaSwitch
                 new PointF(dest.Right, dest.Top),
                 new PointF(dest.Left, dest.Bottom)
             };
-            if (opacity >= 0.999f)
+            // Native-resolution frames drawn opaque: no alpha blending or cross-fade ghosting.
+            InterpolationMode interpolation = g.InterpolationMode;
+            PixelOffsetMode offset = g.PixelOffsetMode;
+            CompositingQuality quality = g.CompositingQuality;
+            try
             {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
                 g.DrawImage(frame, points, src, GraphicsUnit.Pixel);
-                return;
             }
-            ColorMatrix matrix = new ColorMatrix();
-            matrix.Matrix33 = opacity;
-            using (ImageAttributes attrs = new ImageAttributes())
+            finally
             {
-                attrs.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
-                g.DrawImage(frame, points, src, GraphicsUnit.Pixel, attrs);
+                g.InterpolationMode = interpolation;
+                g.PixelOffsetMode = offset;
+                g.CompositingQuality = quality;
             }
         }
 
-        /// <summary>Draws the current loop frame, cross-fading into the next frame like 60 fps playback.</summary>
+        /// <summary>Draws the current full-resolution loop frame with no cross-fade blur.</summary>
         public void Draw(Graphics g, RectangleF dest, double now)
         {
             if (_disposed || _count <= 0 || dest.Width <= 0f || dest.Height <= 0f) return;
@@ -246,9 +251,7 @@ namespace WuWaSwitch
             double whole = Math.Floor(pos);
             int idx = (int)(whole % _count);
             if (idx < 0) idx = _count - 1;
-            float frac = (float)(pos - whole);
             int next = (idx + 1) % _count;
-            if (frac < 0.015f) frac = 0f;
 
             RectangleF src = CoverSource(dest.Width / dest.Height);
             lock (_sync)
@@ -256,13 +259,8 @@ namespace WuWaSwitch
                 if (_disposed) return;
                 _activeA = idx;
                 _activeB = next;
-                Bitmap first = GetFrameLocked(idx);
-                Bitmap second = frac > 0f ? GetFrameLocked(next) : null;
-                if (first != null)
-                {
-                    DrawFrame(g, first, dest, src, 1f);
-                    if (second != null && frac > 0f) DrawFrame(g, second, dest, src, frac);
-                }
+                Bitmap frame = GetFrameLocked(idx);
+                if (frame != null) DrawFrame(g, frame, dest, src);
             }
             if (_worker == null) EnsureWorker();
             RequestWarm(next, (next + 1) % _count);
