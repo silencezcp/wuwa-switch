@@ -333,6 +333,8 @@ class MainWindow(QWidget):
         self.setWindowTitle(APP_TITLE)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        # 必须开启鼠标跟踪，否则未按下按键时 Qt 不会派发 mouseMoveEvent，悬停反馈无法触发
+        self.setMouseTracking(True)
         self.setFixedSize(int(BASE_W), int(BASE_H))
         if self._icon_path:
             self.setWindowIcon(QIcon(self._icon_path))
