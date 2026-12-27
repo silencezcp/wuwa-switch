@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 # 构建与发布 Python 版 WuWa Switch：
 #   测试 -> 版本号（源码变化 +0.0.1）-> 提交/打标签/推送到 Gitee -> pyappify 打包 ->
-#   部署到 E:\WuWa Switch -> 上传 launcher exe 与便携包到 Gitee Release。
+#   部署到 E:\WuWa Switch -> 上传 Setup 与便携包到 Gitee Release。
 # 用法：powershell -ExecutionPolicy Bypass -File .\build.ps1 [-Version x.y.z] [-SkipTests] [-SkipDeploy] [-SkipPublish] [-NoBump]
 param(
     [string]$Version = '',
@@ -204,7 +204,7 @@ try {
     }
     finally { Pop-Location }
 
-    # ---- 导出 launcher exe、自解压 Setup exe 与便携包
+    # ---- 导出自解压 Setup exe 与便携包（不单独上传 launcher exe）
     Copy-Item -LiteralPath (Join-Path $out 'WuWa-Switch.exe') -Destination (Join-Path $dist 'WuWa-Switch.exe') -Force
     & $python tools\make_setup_exe.py
     if ($LASTEXITCODE -ne 0) { throw 'Self-extracting setup build failed' }
@@ -227,7 +227,7 @@ try {
         Write-Host "Deployed to $live"
     }
 
-    # ---- 上传 launcher exe 与便携包到 Gitee Release
+    # ---- 上传 Setup exe 与便携包到 Gitee Release
     if (-not $SkipPublish) {
         & $python tools\publish_release.py
         if ($LASTEXITCODE -ne 0) { throw 'Publish to Gitee Release failed' }

@@ -1,7 +1,7 @@
 """Publish the PyAppify build artifacts as a Gitee Release matching VERSION.
 
 用法：
-    python tools/publish_release.py            上传 dist/WuWa-Switch.exe 与便携包
+    python tools/publish_release.py            上传 dist/WuWa-Switch-Setup.exe 与便携包
     python tools/publish_release.py --if-ready 仅在当前 VERSION 的产物已生成时上传（供 git 钩子使用）
 """
 from __future__ import annotations
@@ -69,8 +69,8 @@ def read_version() -> str:
 
 
 def asset_paths(version: str) -> list[Path]:
+    # 单独启动器 exe 不再上传：Setup.exe 与便携包均已内嵌 WuWa-Switch.exe
     return [
-        ROOT / "dist" / "WuWa-Switch.exe",
         ROOT / "dist" / "WuWa-Switch-Setup.exe",
         ROOT / "dist" / ("WuWa-Switch-" + version + "-portable.zip"),
     ]
