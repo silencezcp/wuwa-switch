@@ -2,13 +2,55 @@
 $root = $PSScriptRoot
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "Cannot find the built-in C# compiler: $csc" }
+$python = 'D:\Program Files\Python38\python.exe'
+if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
 $build = Join-Path $root 'build'
 $dist = Join-Path $root 'dist'
+$live = 'E:\WuWa Switch'
 New-Item -ItemType Directory -Path $build, $dist -Force | Out-Null
+
+$processNames = @(
+    'WuWa Switch', 'WuWaSwitch', 'WuWaCli', 'WuWaSwitch.Tests',
+    'Wuthering Waves', 'Client-Win64-Shipping', 'KRSDKExternal', 'KRWebClient', 'KRWebRender',
+    'launcher', 'launcher_main', 'launcher_updater', 'KRInstallExternal', 'KRLauncherUpdater', 'uninst'
+)
+function Stop-AllRelatedProcesses {
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        $alive = Get-Process -Name $processNames -ErrorAction SilentlyContinue
+        if (-not $alive) { return }
+        foreach ($p in $alive) {
+            try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
 
 Push-Location $root
 try {
-    & python tools\make_icon.py
+    Stop-AllRelatedProcesses
+
+    # Bump patch version by 0.0.1 whenever source assets changed since the last build.
+    $stamp = Join-Path $root '.build-stamp'
+    $sourceFiles = @()
+    $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'src') -File | Where-Object { $_.Name -ne 'AssemblyInfo.cs' }
+    $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'assets') -File | Where-Object { $_.Name -in @('wuwa-logo.png', 'app.ico', 'app-icon.png') }
+    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'tools\make_icon.py')
+    $hashText = ($sourceFiles | Sort-Object FullName | ForEach-Object {
+        $_.FullName.ToLowerInvariant() + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    }) -join "`n"
+    $hash = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($hashText))) -Algorithm SHA256).Hash
+    if (Test-Path -LiteralPath $stamp) {
+        $previous = (Get-Content -LiteralPath $stamp -Raw).Trim()
+        if ($previous -ne $hash) { & $python tools\bump_version.py }
+        else { & $python tools\bump_version.py --sync-only }
+    }
+    else { & $python tools\bump_version.py --sync-only }
+    if ($LASTEXITCODE -ne 0) { throw 'Version bump failed' }
+    [IO.File]::WriteAllText($stamp, $hash)
+    $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
+    Write-Host "Version: $version"
+
+    & $python tools\make_icon.py
     if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
 
     $common = @('/nologo', '/optimize+', '/platform:x64', '/codepage:65001')
@@ -40,7 +82,17 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $dist 'tools\hpatchz.exe'))) {
         Write-Host 'Note: dist\tools\hpatchz.exe is missing; incremental apply will fall back to the launcher directory.'
     }
-    Write-Host 'Build complete: dist\WuWaSwitch.exe'
+
+    # Deploy: kill any running processes again, then replace the installed executables.
+    if (Test-Path -LiteralPath $live) {
+        Stop-AllRelatedProcesses
+        Copy-Item -LiteralPath (Join-Path $dist 'WuWaSwitch.exe') -Destination (Join-Path $live 'WuWa Switch.exe') -Force
+        Copy-Item -LiteralPath (Join-Path $dist 'WuWaCli.exe') -Destination (Join-Path $live 'WuWaCli.exe') -Force
+        $staged = Join-Path $live 'WuWa Switch.exe.new'
+        if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
+        Write-Host "Deployed to $live"
+    }
+    Write-Host "Build complete: dist\WuWaSwitch.exe ($version)"
 }
 finally {
     Pop-Location

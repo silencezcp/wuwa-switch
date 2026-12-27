@@ -10,3 +10,4 @@ Desktop.ini
 *.miora
 .preview_before/
 utilities-ledger/
+.build-stamp
