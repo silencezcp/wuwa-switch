@@ -1143,6 +1143,63 @@ namespace WuWaSwitch
         }
     }
 
+    /// <summary>
+    /// Caches official per-tier manifests by expected content MD5. Background integrity
+    /// checks run repeatedly; reusing a verified local copy keeps them fast and makes the
+    /// result independent of a slow or temporarily unreachable CDN.
+    /// </summary>
+    public static class ResourceManifestCache
+    {
+        public static byte[] FetchOrLoad(string cacheDir, string url, string expectedMd5, Func<string, byte[]> fetch)
+        {
+            string key = null;
+            if (!String.IsNullOrEmpty(expectedMd5))
+            {
+                string trimmed = expectedMd5.Trim().ToLowerInvariant();
+                if (IsHex(trimmed)) key = trimmed;
+            }
+            if (key == null) key = ResourceHash.Md5Hex(Encoding.UTF8.GetBytes(url ?? "")).ToLowerInvariant();
+            string path = String.IsNullOrEmpty(cacheDir) ? null : Path.Combine(cacheDir, key + ".manifest");
+            if (path != null && File.Exists(path))
+            {
+                try
+                {
+                    byte[] cached = File.ReadAllBytes(path);
+                    if (cached.Length > 0 &&
+                        (String.IsNullOrEmpty(expectedMd5) ||
+                         String.Equals(ResourceHash.Md5Hex(cached), expectedMd5, StringComparison.OrdinalIgnoreCase)))
+                        return cached;
+                }
+                catch { }
+            }
+            byte[] data = fetch != null ? fetch(url) : HttpResource.GetBytes(url);
+            if (path != null && data != null && data.Length > 0)
+            {
+                try
+                {
+                    Directory.CreateDirectory(cacheDir);
+                    string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    File.WriteAllBytes(temp, data);
+                    if (File.Exists(path)) File.Delete(path);
+                    File.Move(temp, path);
+                }
+                catch { }
+            }
+            return data;
+        }
+
+        private static bool IsHex(string value)
+        {
+            if (String.IsNullOrEmpty(value)) return false;
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
+        }
+    }
+
     public sealed class ResourceDownloadResult
     {
         public int Downloaded;

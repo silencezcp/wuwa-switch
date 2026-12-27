@@ -178,6 +178,26 @@ internal static class ResourcePackTests
                 !ResourceIntegrityChecker.IsFreshForLaunch(hdReport, checkNow.AddSeconds(-12), checkNow),
                 "launch reuses a recent completed background check, but rejects stale, invalidated or unchecked reports");
 
+            string manifestCacheDir = Path.Combine(root, "manifest-cache");
+            string manifestMd5 = ResourceHash.Md5Hex(manifestBytes);
+            int manifestFetchCalls = 0;
+            Func<string, byte[]> countingFetch = delegate(string u) { manifestFetchCalls++; return manifestBytes; };
+            byte[] cachedFirst = ResourceManifestCache.FetchOrLoad(manifestCacheDir, "https://cdn/uhd.json", manifestMd5, countingFetch);
+            byte[] cachedSecond = ResourceManifestCache.FetchOrLoad(manifestCacheDir, "https://cdn/uhd.json", manifestMd5,
+                delegate(string u) { throw new Exception("cache should avoid network"); });
+            Assert(manifestFetchCalls == 1 && ResourceHash.Md5Hex(cachedFirst) == manifestMd5 && ResourceHash.Md5Hex(cachedSecond) == manifestMd5,
+                "verified manifest cache is reused without another network request");
+            string cachedFile = Directory.GetFiles(manifestCacheDir, "*.manifest")[0];
+            File.WriteAllText(cachedFile, "corrupt");
+            manifestFetchCalls = 0;
+            byte[] repaired = ResourceManifestCache.FetchOrLoad(manifestCacheDir, "https://cdn/uhd.json", manifestMd5, countingFetch);
+            Assert(manifestFetchCalls == 1 && ResourceHash.Md5Hex(repaired) == manifestMd5 &&
+                ResourceHash.Md5Hex(File.ReadAllBytes(cachedFile)) == manifestMd5,
+                "corrupted manifest cache is refetched and repaired");
+            byte[] uncached = ResourceManifestCache.FetchOrLoad(null, "https://cdn/uhd.json", "", countingFetch);
+            Assert(manifestFetchCalls == 2 && uncached.Length == manifestBytes.Length,
+                "without a cache directory the manifest is always fetched fresh");
+
             // Both the UI tier button and the CLI must resolve the same client directory.
             ManagerOptions opts = new ManagerOptions();
             opts.AppRoot = Path.Combine(root, "switch");

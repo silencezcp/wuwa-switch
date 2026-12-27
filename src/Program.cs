@@ -643,6 +643,36 @@ namespace WuWaSwitch
             return ResourcePackPlanner.FetchIndex(channel);
         }
 
+        private string ManifestCacheDir()
+        {
+            try
+            {
+                string appRoot = _manager.Options.AppRoot;
+                return String.IsNullOrEmpty(appRoot) ? null : Path.Combine(appRoot, "cache", "manifests");
+            }
+            catch { return null; }
+        }
+
+        private static TierIntegrity FailedTierReport(string tier, string error)
+        {
+            TierIntegrity report = new TierIntegrity();
+            report.Tier = ResourcePackPlanner.NormalizeTier(tier);
+            report.Checked = false;
+            report.Error = String.IsNullOrEmpty(error) ? "校验失败" : error;
+            report.CheckedUtc = DateTime.UtcNow;
+            return report;
+        }
+
+        private Func<string, byte[]> ManifestFetchFor(OfficialIndex index, string tier, string cacheDir)
+        {
+            PackInfo pack = index == null ? null : index.Pack(tier);
+            string expectedMd5 = pack == null ? "" : pack.IndexFileMd5;
+            return delegate(string url)
+            {
+                return ResourceManifestCache.FetchOrLoad(cacheDir, url, expectedMd5, null);
+            };
+        }
+
         private void StartIntegrityCheck()
         {
             if (IsDisposed || !IsHandleCreated) return;
@@ -653,25 +683,63 @@ namespace WuWaSwitch
             int generation = ++_integrityGeneration;
             Thread worker = new Thread(delegate()
             {
-                Dictionary<string, TierIntegrity> fresh = new Dictionary<string, TierIntegrity>();
-                string error = null;
+                bool anyError = false;
                 try
                 {
                     ManagerOptions options = _manager.Options;
+                    string cacheDir = ManifestCacheDir();
                     foreach (Srv region in new Srv[] { Srv.China, Srv.Global })
                     {
-                        OfficialIndex index = LoadOfficialIndex(region, options);
+                        OfficialIndex index = null;
+                        string regionError = null;
+                        try { index = LoadOfficialIndex(region, options); }
+                        catch (Exception ex) { regionError = ex.Message; }
+                        if (index == null)
+                        {
+                            anyError = true;
+                            _manager.Log("UI integrity check failed " + Regions.Key(region) + ": " + regionError);
+                            foreach (string tier in ResourceIntegrityChecker.Tiers)
+                                PostIntegrityTier(generation, region, FailedTierReport(tier, regionError));
+                            continue;
+                        }
                         string clientDir = ResourcePackPlanner.ResolveClientDir(options, region);
-                        foreach (TierIntegrity report in ResourceIntegrityChecker.Check(index, region, clientDir, false, null))
-                            fresh[ResourceIntegrityChecker.Key(region, report.Tier)] = report;
+                        foreach (string tier in ResourceIntegrityChecker.Tiers)
+                        {
+                            TierIntegrity report;
+                            try
+                            {
+                                report = ResourceIntegrityChecker.CheckTier(index, region, tier, clientDir, false,
+                                    ManifestFetchFor(index, tier, cacheDir));
+                            }
+                            catch (Exception ex) { report = FailedTierReport(tier, ex.Message); }
+                            if (!report.Checked)
+                            {
+                                anyError = true;
+                                _manager.Log("UI integrity check failed " + Regions.Key(region) + ":" + tier + ": " + report.Error);
+                            }
+                            PostIntegrityTier(generation, region, report);
+                        }
                     }
                 }
-                catch (Exception ex) { error = ex.Message; }
-                try { BeginInvoke(new Action(delegate { OnIntegrityChecked(generation, fresh, error); })); }
+                catch (Exception ex)
+                {
+                    anyError = true;
+                    _manager.Log("UI integrity check crashed: " + ex);
+                }
+                try { BeginInvoke(new Action(delegate { OnIntegrityCheckFinished(generation, anyError); })); }
                 catch { }
             });
             worker.IsBackground = true;
             worker.Start();
+        }
+
+        private void PostIntegrityTier(int generation, Srv region, TierIntegrity report)
+        {
+            try
+            {
+                BeginInvoke(new Action(delegate { OnIntegrityTierChecked(generation, region, report); }));
+            }
+            catch { }
         }
 
         // Local files may have changed (cleanup, download, update, settings), so any
@@ -683,9 +751,19 @@ namespace WuWaSwitch
             if (_integrityBusy) _integrityRestart = true;
         }
 
-        private void OnIntegrityChecked(int generation, Dictionary<string, TierIntegrity> fresh, string error)
+        // Each tier is published as soon as its own manifest check finishes, so one slow
+        // region or tier never leaves the whole card stuck at "校验中".
+        private void OnIntegrityTierChecked(int generation, Srv region, TierIntegrity report)
+        {
+            if (IsDisposed || generation != _integrityGeneration) return;
+            _integrity[ResourceIntegrityChecker.Key(region, report.Tier)] = report;
+            Invalidate();
+        }
+
+        private void OnIntegrityCheckFinished(int generation, bool anyError)
         {
             _integrityBusy = false;
+            if (IsDisposed) return;
             if (generation != _integrityGeneration)
             {
                 if (_integrityRestart)
@@ -698,22 +776,27 @@ namespace WuWaSwitch
             if (_integrityRestart)
             {
                 _integrityRestart = false;
-                _integrityVerifiedUtc = DateTime.MinValue;
                 StartIntegrityCheck();
                 return;
             }
-            // Keep previous results when the official channel is unreachable: a previously
-            // confirmed-incomplete tier must not silently become launchable offline.
-            foreach (KeyValuePair<string, TierIntegrity> pair in fresh) _integrity[pair.Key] = pair.Value;
-            if (!String.IsNullOrEmpty(error))
-            {
-                _manager.Log("UI integrity check incomplete: " + error);
-                _integrityVerifiedUtc = DateTime.MinValue;
-            }
-            else if (fresh.Count > 0)
-            {
-                _integrityVerifiedUtc = DateTime.UtcNow;
-            }
+            // Guarantee every slot leaves "校验中" once a pass has finished, even if the
+            // worker was interrupted or a region could not be resolved.
+            int completeTiers = 0;
+            foreach (Srv region in Regions.All)
+                foreach (string tier in ResourceIntegrityChecker.Tiers)
+                {
+                    string key = ResourceIntegrityChecker.Key(region, tier);
+                    TierIntegrity value;
+                    if (!_integrity.TryGetValue(key, out value))
+                    {
+                        value = FailedTierReport(tier, anyError ? "校验失败" : "校验未完成");
+                        _integrity[key] = value;
+                    }
+                    if (value.Checked && value.Complete) completeTiers++;
+                }
+            _manager.Log("UI integrity check complete; completeTiers=" + completeTiers + "/" +
+                (Regions.All.Length * ResourceIntegrityChecker.Tiers.Length) + (anyError ? " (with errors)" : ""));
+            _integrityVerifiedUtc = anyError ? DateTime.MinValue : DateTime.UtcNow;
             Invalidate();
         }
 
@@ -735,7 +818,8 @@ namespace WuWaSwitch
                 ManagerOptions options = _manager.Options;
                 OfficialIndex index = LoadOfficialIndex(region, options);
                 string clientDir = ResourcePackPlanner.ResolveClientDir(options, region);
-                TierIntegrity report = ResourceIntegrityChecker.CheckTier(index, region, tier, clientDir, false, null);
+                TierIntegrity report = ResourceIntegrityChecker.CheckTier(index, region, tier, clientDir, false,
+                    ManifestFetchFor(index, tier, ManifestCacheDir()));
                 if (report.Checked) _integrity[ResourceIntegrityChecker.Key(region, tier)] = report;
                 return report;
             }
