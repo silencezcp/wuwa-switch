@@ -175,8 +175,10 @@ def local_bundle_version(client_dir: str, tier: str) -> str:
         with open(path, "r", encoding="utf-8") as handle:
             root = json.load(handle)
         bundles = root.get("bundles") or {}
-        if isinstance(bundles, dict) and isinstance(bundles.get(tier), dict):
-            return str(bundles[tier].get("version") or "")
+        if isinstance(bundles, dict):
+            for key, bundle in bundles.items():
+                if str(key).lower() == tier.lower() and isinstance(bundle, dict):
+                    return str(bundle.get("version") or "")
     except Exception:  # noqa: BLE001
         pass
     marker = os.path.join(client_dir, "launcherDownloadConfig", tier + ".json")

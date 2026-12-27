@@ -299,8 +299,12 @@ def is_allowed_install_dest(normalized: str, tier: str, version: str) -> bool:
 
 
 def build_install_plan(index_cdn: str, live_packs: dict[str, PackInfo], region: Region, tier: str,
-                       client_dir: str, force_md5: bool = True, progress=None) -> ResourcePlan:
-    """构建直接把官方正式资源包写入游戏目录的安装计划（更新窗口 Path B）。"""
+                       client_dir: str, force_md5: bool = True, progress=None,
+                       manifest_fetch=None) -> ResourcePlan:
+    """构建直接把官方正式资源包写入游戏目录的安装计划（更新窗口 Path B）。
+
+    manifest_fetch 可选，签名为 (url, expected_md5) -> bytes，用于复用本地清单缓存。
+    """
     tier = tier.strip().lower()
     pack = live_packs.get(tier)
     if pack is None:
@@ -311,7 +315,10 @@ def build_install_plan(index_cdn: str, live_packs: dict[str, PackInfo], region: 
     url = join_url(index_cdn, pack.index_file)
     if progress:
         progress("正在读取官方 {} 正式资源清单…".format(tier.upper()))
-    raw = http_bytes(url)
+    if manifest_fetch is not None:
+        raw = manifest_fetch(url, pack.index_file_md5)
+    else:
+        raw = http_bytes(url)
     if not raw:
         raise RuntimeError("官方资源清单为空：" + url)
     if pack.index_file_md5 and hashlib.md5(raw).hexdigest().lower() != pack.index_file_md5.lower():
@@ -340,6 +347,9 @@ def build_install_plan(index_cdn: str, live_packs: dict[str, PackInfo], region: 
         try:
             dest = normalize_dest(dest)
         except RuntimeError:
+            continue
+        # 过场视频由游戏 / 官方启动器的视频清单维护，质量包清单可能更旧，不纳入安装或校验
+        if is_game_managed_video(dest):
             continue
         if not is_allowed_install_dest(dest, tier, pack.version):
             continue

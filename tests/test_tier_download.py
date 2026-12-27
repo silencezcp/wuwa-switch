@@ -47,7 +47,7 @@ def test_plan_tier_download_computes_missing_items_and_total(tmp_path, monkeypat
     monkeypatch.setattr(pd, "fetch_index", lambda _ch: ("http://cdn.example/", {"hd": _pack()}, {}, False))
     monkeypatch.setattr(pd, "http_bytes", lambda _url, timeout=30: manifest)
 
-    plan = td.plan_tier_download(ManagerOptions.create_unconfigured_defaults(), Region.CHINA, "HD")
+    plan = td.plan_tier_download(ManagerOptions(app_root=str(tmp_path / "app")), Region.CHINA, "HD")
     assert plan.version == "4.0.0"
     assert plan.file_count == 3
     assert sorted(item.entry.dest for item in plan.items) == [
@@ -173,3 +173,39 @@ def test_start_tier_download_completes_and_switches_tier(monkeypatch):
     assert win._status == "fresh-status"
     assert (Region.CHINA, "hd") not in win._integrity
     assert "warning" not in seen
+
+
+def test_tier_available_blocks_incomplete_report_and_click_verifies_missing_report():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from wuwa_switch.core import ManagerStatus, RegionSnapshotInfo
+    from wuwa_switch.integrity import TierReport
+    from wuwa_switch.region import Region
+    from wuwa_switch.ui.main_window import MainWindow
+
+    win = MainWindow.__new__(MainWindow)
+    win._integrity_busy = False
+    win._busy = False
+    win._status = ManagerStatus(regions=[
+        RegionSnapshotInfo(region=Region.GLOBAL, installed_tiers=["UHD", "SD"], resource_tier="UHD"),
+    ])
+    win._integrity = {(Region.GLOBAL, "sd"): TierReport(
+        tier="sd", checked=True, complete=False, missing=3, missing_bytes=300)}
+    assert win._tier_available(Region.GLOBAL, "sd") is False
+    assert win._tier_available(Region.GLOBAL, "uhd") is True
+
+    win._integrity[(Region.GLOBAL, "sd")] = TierReport(tier="sd", checked=True, complete=True)
+    assert win._tier_available(Region.GLOBAL, "sd") is True
+
+    # 报告尚未生成时先按需校验，不会直接切换档位
+    calls = []
+    win._integrity = {}
+    win._launch_tiers = {}
+    win._verify_tier_and_select = lambda region, tier: calls.append((region, tier))
+    win._apply_launch_tier = lambda region, tier: calls.append(("apply", region, tier))
+    win._offer_tier_download = lambda region, tier: calls.append(("offer", region, tier))
+    win._select_launch_tier(Region.GLOBAL, "sd")
+    assert calls == [(Region.GLOBAL, "sd")]

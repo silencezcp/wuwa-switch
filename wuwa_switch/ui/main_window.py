@@ -35,6 +35,7 @@ from .. import APP_TITLE
 from .. import background as bg_media
 from .. import tier_download as td
 from ..account import AccountData, AccountSnapshot, load_cached_snapshot, snapshot_for
+from ..integrity import TierReport
 from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo
 from ..region import Region, display_name, parse_region, region_key
 from ..settings import AppSettings, AppSettingsStore, SettingsApplier
@@ -126,16 +127,6 @@ class Presentation:
     button_b: RGB = CN_B
     pulse: bool = False
     kill_mode: bool = False
-
-
-@dataclass
-class TierReport:
-    checked: bool = False
-    complete: bool = False
-    missing: int = 0
-    size_mismatch: int = 0
-    md5_mismatch: int = 0
-    error: str = ""
 
 
 @dataclass
@@ -238,6 +229,8 @@ def _minimize_launcher_window() -> bool:
 
 # --------------------------------------------------------------------------- 主窗口
 class MainWindow(QWidget):
+    integrity_tier = Signal(object)
+
     def __init__(self, manager: Manager | None = None, initial_sizes: bool = True):
         super().__init__()
         self._manager = manager or Manager(ManagerOptions.defaults())
@@ -302,6 +295,11 @@ class MainWindow(QWidget):
         self._hover_hint = ""
         self._launch_tiers: dict[Region, str] = {}
         self._integrity: dict[tuple[Region, str], TierReport] = {}
+        self._integrity_busy = False
+        self._integrity_restart = False
+        self._integrity_generation = 0
+        self._integrity_last_attempt = 0.0
+        self.integrity_tier.connect(self._on_integrity_tier)
         self._tier_dl_active = False
         self._tier_dl_label = ""
         self._tier_dl_state: dict = {}
@@ -521,14 +519,109 @@ class MainWindow(QWidget):
         self._redeems = dict(entries or {})
         self.update()
 
-    def _refresh_integrity(self) -> None:
+    def _refresh_integrity(self, start_check: bool = True) -> None:
+        """先显示上次校验缓存；缓存与当前目录/版本不匹配时后台重扫（对应 C# TryApplyIntegrityFlag）。"""
+        reused = False
         try:
             from .. import integrity
 
-            reports = integrity.snapshot(self._status)
-            self._integrity = dict(reports or {})
+            options = self._manager.options
+            flag = integrity.load_flag(options)
+            if flag:
+                self._integrity = dict(flag["reports"])
+                if (
+                    self._status is not None
+                    and getattr(self._status, "regions", None)
+                    and integrity.flag_matches(flag, integrity.build_fingerprints(options, self._status))
+                ):
+                    reused = True
         except ImportError:
             pass
+        self.update()
+        if start_check and not reused:
+            self._start_integrity_check()
+
+    def _start_integrity_check(self) -> None:
+        if self._integrity_busy:
+            self._integrity_restart = True
+            return
+        self._integrity_busy = True
+        self._integrity_restart = False
+        self._integrity_last_attempt = time.time()
+        self._integrity_generation += 1
+        generation = self._integrity_generation
+        options = self._manager.options
+        status = self._status
+
+        def progress(region, tier, report) -> None:
+            self.integrity_tier.emit((generation, (region, tier), report))
+
+        def work():
+            from .. import integrity
+
+            reports = integrity.check_all(options, status, progress=progress)
+            fingerprints = integrity.build_fingerprints(options, status)
+            any_error = any(not report.checked for report in reports.values())
+            return reports, fingerprints, any_error
+
+        def done(outcome) -> None:
+            reports, fingerprints, any_error = outcome
+            self._integrity_busy = False
+            if generation != self._integrity_generation:
+                if self._integrity_restart:
+                    self._integrity_restart = False
+                    self._start_integrity_check()
+                return
+            if self._integrity_restart:
+                self._integrity_restart = False
+                self._start_integrity_check()
+                return
+            from .. import integrity
+
+            for region in (Region.CHINA, Region.GLOBAL):
+                for tier in TIER_NAMES:
+                    if (region, tier) not in reports or reports[(region, tier)] is None:
+                        reports[(region, tier)] = integrity.failed_report(
+                            tier, "校验失败" if any_error else "校验未完成")
+            self._integrity = dict(reports)
+            if any_error:
+                integrity.delete_flag(options)
+            else:
+                integrity.save_reports(options, reports, fingerprints)
+            self.update()
+
+        def failed(_message) -> None:
+            self._integrity_busy = False
+            from .. import integrity
+
+            for region in (Region.CHINA, Region.GLOBAL):
+                for tier in TIER_NAMES:
+                    current = self._integrity.get((region, tier))
+                    if current is None or not current.checked:
+                        self._integrity[(region, tier)] = integrity.failed_report(tier, "校验失败")
+            self.update()
+
+        self._run_bg(work, done, failed, show_error=False)
+
+    def _on_integrity_tier(self, payload) -> None:
+        generation, key, report = payload
+        if generation != self._integrity_generation:
+            return
+        self._integrity[key] = report
+        self.update()
+
+    def _invalidate_integrity(self, clear: bool = False) -> None:
+        try:
+            from .. import integrity
+
+            integrity.delete_flag(self._manager.options)
+        except Exception:  # noqa: BLE001
+            pass
+        self._integrity_generation += 1
+        if clear:
+            self._integrity.clear()
+        if self._integrity_busy:
+            self._integrity_restart = True
         self.update()
 
     def _refresh_accounts(self) -> None:
@@ -850,6 +943,12 @@ class MainWindow(QWidget):
             and time.time() - self._account_last_attempt >= 300
         ):
             self._refresh_accounts()
+        if (
+            hasattr(self, "_integrity_busy")
+            and not self._integrity_busy
+            and time.time() - self._integrity_last_attempt >= 300
+        ):
+            self._refresh_integrity()
         self.update()
 
     def _refresh(self, include_sizes: bool = False) -> None:
@@ -1893,10 +1992,45 @@ class MainWindow(QWidget):
     def _select_launch_tier(self, region: Region, tier: str) -> None:
         if tier not in TIER_NAMES:
             return
+        integrity_map = getattr(self, "_integrity", None)
+        if isinstance(integrity_map, dict) and hasattr(self, "_integrity_busy"):
+            report = integrity_map.get((region, tier))
+            if report is None or not getattr(report, "checked", False):
+                self._verify_tier_and_select(region, tier)
+                return
         if not self._tier_available(region, tier):
             self._offer_tier_download(region, tier)
             return
         self._apply_launch_tier(region, tier)
+
+    def _verify_tier_and_select(self, region: Region, tier: str) -> None:
+        """点击时该档位尚未校验：先按官方清单核对，再决定补全下载或切换档位。"""
+        if self._busy:
+            return
+        upper = tier.upper()
+        self._flash("正在校验 {} 资源…".format(upper), seconds=30.0)
+        options = self._manager.options
+        status = self._status
+
+        def work():
+            from .. import integrity
+
+            return integrity.check_tier(options, region, tier, status)
+
+        def done(report) -> None:
+            self._integrity[(region, tier)] = report
+            self.update()
+            if report.checked:
+                self._select_launch_tier(region, tier)
+            elif not self._tier_available(region, tier):
+                self._offer_tier_download(region, tier)
+            else:
+                self._apply_launch_tier(region, tier)
+
+        def failed(message) -> None:
+            self._flash("{} 资源校验失败：{}".format(upper, message), error=True)
+
+        self._run_bg(work, done, failed, show_error=False)
 
     def _apply_launch_tier(self, region: Region, tier: str) -> None:
         self._launch_tiers[region] = tier
@@ -1993,6 +2127,9 @@ class MainWindow(QWidget):
             self._busy = False
             if status is not None:
                 self._status = status
+            if hasattr(self, "_integrity_busy"):
+                self._invalidate_integrity()
+                self._start_integrity_check()
             if result.failed == 0:
                 self._integrity.pop((region, tier), None)
                 self._apply_launch_tier(region, tier)
@@ -2010,6 +2147,9 @@ class MainWindow(QWidget):
         def failed(message):
             self._tier_dl_active = False
             self._busy = False
+            if hasattr(self, "_integrity_busy"):
+                self._invalidate_integrity()
+                self._start_integrity_check()
             self._refresh(False)
             self._show_warning(upper + " 资源下载未完成", message + "\n\n可再次点击 " + upper + " 按钮续传。")
 
@@ -2044,6 +2184,16 @@ class MainWindow(QWidget):
             return
         if self._build_presentation().update_mode:
             self._on_game_update()
+            return
+        launch_tier = self._get_launch_tier(self._selected)
+        report = self._integrity.get((self._selected, launch_tier))
+        if report is not None and report.checked and not report.complete:
+            self._show_warning(
+                "资源不完整，已拒绝启动游戏",
+                "{} 的 {} 资源未通过官方清单校验：{}，待补 {}。\n\n"
+                "已阻止以 -krqlv={} 启动。请点击卡片上该档位按钮补全下载，或改选校验完整的档位。".format(
+                    display_name(self._selected), launch_tier.upper(), report.summary,
+                    _format_size(report.missing_bytes), launch_tier))
             return
         self._busy = True
         self._busy_text = "正在处理…"
@@ -2117,10 +2267,18 @@ class MainWindow(QWidget):
         dialog = GameUpdateDialog(self._manager.options, self._selected,
                                   self._get_launch_tier(self._selected), self)
         self._game_update_dialog = dialog
-        dialog.finished.connect(lambda _code: (self._refresh(True), self._start_update_check()))
+        dialog.finished.connect(self._on_game_update_finished)
         align_to_parent(dialog)
         dialog.show()
         dialog.start()
+
+    def _on_game_update_finished(self, _code: int = 0) -> None:
+        if hasattr(self, "_integrity_busy"):
+            self._invalidate_integrity(clear=True)
+        self._refresh(True)
+        self._start_update_check()
+        if hasattr(self, "_integrity_busy"):
+            self._start_integrity_check()
 
     def _on_predownload(self) -> None:
         try:
@@ -2159,6 +2317,19 @@ class MainWindow(QWidget):
         dialog = CleanupDialog(self._selected, self)
         align_to_parent(dialog)
         dialog.exec()
+        removed = list(getattr(dialog, "_deleted_keys", None) or [])
+        if removed and hasattr(self, "_integrity_busy"):
+            for key in removed:
+                parts = str(key).split(":")
+                if len(parts) != 2:
+                    continue
+                region = Region.CHINA if parts[0].lower() == "cn" else Region.GLOBAL
+                tier = parts[1].lower()
+                if str(self._launch_tiers.get(region, "")).lower() == tier:
+                    self._launch_tiers.pop(region, None)
+            self._invalidate_integrity(clear=True)
+            self._refresh(False)
+            self._start_integrity_check()
 
     def _open_settings(self) -> None:
         initial = self._settings
@@ -2170,4 +2341,11 @@ class MainWindow(QWidget):
         align_to_parent(dialog)
         if dialog.exec() == SettingsDialog.DialogCode.Accepted:
             self._flash("设置已保存")
+            self._manager = Manager(ManagerOptions.defaults())
+            self._status = None
+            if hasattr(self, "_integrity_busy"):
+                self._invalidate_integrity(clear=True)
+            self._apply_placeholder()
             self._refresh(True)
+            if hasattr(self, "_integrity_busy"):
+                self._start_integrity_check()

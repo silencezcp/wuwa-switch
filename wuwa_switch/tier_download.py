@@ -37,7 +37,12 @@ def plan_tier_download(
     launcher_dir = options.launcher_china_dir if region is Region.CHINA else options.launcher_global_dir
     channel = read_channel(launcher_dir, app_id)
     index_cdn, live_packs, _predownload_packs, _has_predownload = pd.fetch_index(channel)
-    return pd.build_install_plan(index_cdn, live_packs, region, tier, client_dir, force_md5)
+    from . import integrity
+
+    cache_dir = integrity.manifest_cache_dir(options)
+    return pd.build_install_plan(
+        index_cdn, live_packs, region, tier, client_dir, force_md5,
+        manifest_fetch=lambda url, expected: integrity.fetch_manifest_cached(cache_dir, url, expected))
 
 
 def download_amount(plan: pd.ResourcePlan) -> str:
