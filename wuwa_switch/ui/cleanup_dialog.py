@@ -101,6 +101,7 @@ class CleanupDialog(QDialog):
         self.setWindowTitle("鸣潮 · 删除画质资源")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
         self.setFixedSize(int(BASE_W), int(BASE_H))
         self._options = ManagerOptions.defaults()
         self._manager = Manager(self._options)
@@ -168,9 +169,11 @@ class CleanupDialog(QDialog):
         )
         self.setCursor(shape)
 
-    def mouseLeaveEvent(self, _event) -> None:
+    def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover_action = ""
+        self._drag_offset = None
         self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:

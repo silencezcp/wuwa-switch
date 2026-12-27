@@ -133,6 +133,7 @@ class PredownloadDialog(QDialog):
         self.setWindowTitle("鸣潮 · 预下载")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
         self.setFixedSize(WIN_W, WIN_H)
         self._options, self._region, self._tier = options, region, tier
         self._working = False
@@ -222,8 +223,10 @@ class PredownloadDialog(QDialog):
         self.setCursor(Qt.CursorShape.PointingHandCursor if hit else (
             Qt.CursorShape.SizeAllCursor if pt.y() < 88 else Qt.CursorShape.ArrowCursor))
 
-    def mouseLeaveEvent(self, _event) -> None:
+    def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover_close = self._hover_button = False
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:

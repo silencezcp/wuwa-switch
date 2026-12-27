@@ -175,6 +175,7 @@ class GachaDialog(QDialog):
         self.setWindowTitle("鸣潮 · 抽卡档案")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
         self.setFixedSize(int(BASE_W), int(BASE_H))
         self._store = gd.store_default()
         self._archive = gd.GachaArchive()
@@ -404,20 +405,29 @@ class GachaDialog(QDialog):
     def mouseMoveEvent(self, event) -> None:
         pt = QPointF(event.position())
         kind, idx = self._hit(pt)
+        previous = (self._hover_close, self._hover_action, self._hover_gallery_chip,
+                    self._hover_history_tab, self._hover_tab)
         self._hover_close = kind == "close"
         self._hover_action = idx if kind == "action" else -1
         self._hover_gallery_chip = idx if kind == "gallery" else -1
         self._hover_history_tab = idx if kind == "history" else -1
         self._hover_tab = idx if kind == "tab" else -1
+        if previous != (self._hover_close, self._hover_action, self._hover_gallery_chip,
+                        self._hover_history_tab, self._hover_tab):
+            self.update()
         if self._drag_offset is not None:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
         clickable = bool(kind)
         self.setCursor(Qt.CursorShape.PointingHandCursor if clickable else (
             Qt.CursorShape.SizeAllCursor if pt.y() < 84 else Qt.CursorShape.ArrowCursor))
 
-    def mouseLeaveEvent(self, _event) -> None:
+    def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover_close = False
         self._hover_action = self._hover_tab = self._hover_gallery_chip = self._hover_history_tab = -1
+        self._drag_offset = None
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.update()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton or self._busy:
@@ -624,15 +634,18 @@ class GachaDialog(QDialog):
         accounts = self._ordered_accounts()[:5]
         for i, account in enumerate(accounts):
             sel = account.uid == self._selected_uid
+            hovered = self._hover_tab == i
             r = _tab_rects()[i]
-            tint = GOLD if sel else (125, 141, 168)
-            _fill_round(p, r, 13, _col(GOLD, 27) if sel else (17, 24, 41))
-            _stroke_round(p, r, 13, _col(GOLD, 170) if sel else (43, 55, 81), 1.25 if sel else 1.0)
+            tint = GOLD if sel else ((205, 180, 130) if hovered else (125, 141, 168))
+            _fill_round(p, r, 13, _col(GOLD, 27) if sel else (
+                (28, 39, 62) if hovered else (17, 24, 41)))
+            _stroke_round(p, r, 13, _col(GOLD, 170) if sel else (
+                _col(GOLD, 120) if hovered else _col((43, 55, 81))), 1.25 if sel else (1.15 if hovered else 1.0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(_col(tint))
             p.drawEllipse(QPointF(r.x() + 19, r.y() + 19), 4, 4)
             _text(p, "{} · UID {}".format(gd.region_name(account.region), gd.mask_uid(account.uid)),
-                  F_CHIP, GOLD_BRIGHT if sel else TEXT_SOFT, r.x() + 32, r.y() + 9.2)
+                  F_CHIP, GOLD_BRIGHT if sel else (TEXT if hovered else TEXT_SOFT), r.x() + 32, r.y() + 9.2)
         _text_right(p, BASE_W - 40, 112, "多账号按 UID 分库保存，互不混合", F_TINY, MUTED)
         account = self._selected_account()
         if account is None:
@@ -914,18 +927,23 @@ class GachaDialog(QDialog):
         for i, rect in enumerate(self._action_rects):
             enabled = self._action_enabled(ACTION_IDS[i])
             hover = self._hover_anim[i] if enabled else 0.0
+            if hover > 0.02:
+                _glow(p, rect.center().x(), rect.center().y() + 6, rect.width() * 0.68,
+                      GOLD_BRIGHT if i == 0 else GOLD, int(18 + hover * 32))
             if enabled and i == 0:
-                c1 = _mix((255, 209, 132), (255, 255, 255), hover * 0.17)
-                c2 = _mix((245, 167, 104), (255, 255, 255), hover * 0.11)
+                c1 = _mix((255, 209, 132), (255, 255, 255), hover * 0.22)
+                c2 = _mix((245, 167, 104), (255, 255, 255), hover * 0.15)
                 _fill_round(p, rect, 17, _grad(rect, c1, c2, 15))
                 _text_center(p, rect, ACTION_LABELS[i], F_BUTTON, (37, 28, 20))
             elif enabled:
-                top = _mix((24, 32, 53), GOLD, 0.07 + hover * 0.11)
-                bottom = _mix((17, 24, 42), GL_A, 0.035 + hover * 0.05)
+                top = _mix((24, 32, 53), GOLD, 0.07 + hover * 0.16)
+                bottom = _mix((17, 24, 42), GL_A, 0.035 + hover * 0.08)
                 _fill_round(p, rect, 17, _grad(rect, top, bottom, 90))
-                _stroke_round(p, rect, 17, _col(_mix(GOLD, (255, 255, 255), hover * 0.2), int(90 + hover * 110)), 1.1)
+                _stroke_round(p, rect, 17,
+                              _col(_mix(GOLD, (255, 255, 255), hover * 0.35), int(90 + hover * 130)),
+                              1.1 + hover * 0.5)
                 _text_center(p, rect, ACTION_LABELS[i], F_BUTTON,
-                             _mix(TEXT_SOFT, (255, 255, 255), hover * 0.5))
+                             _mix(TEXT_SOFT, (255, 255, 255), hover * 0.72))
             else:
                 _fill_round(p, rect, 17, _grad(rect, (23, 31, 50), (17, 24, 41), 90))
                 _stroke_round(p, rect, 17, (38, 49, 75), 1.05)

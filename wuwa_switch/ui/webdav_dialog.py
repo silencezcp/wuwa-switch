@@ -86,6 +86,7 @@ class WebDavForm(QDialog):
         self.setWindowTitle("鸣潮 · 抽卡云同步")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
         self.setFixedSize(WIN_W, WIN_H)
         self._busy = False
         self._worker: _Worker | None = None
@@ -136,19 +137,28 @@ class WebDavForm(QDialog):
     def mouseMoveEvent(self, event) -> None:
         pt = QPointF(event.position()) / SCALE
         hit = self._hit(pt)
-        self._hover_close = hit == "close"
-        self._hover_button = int(hit.split(":")[1]) if hit.startswith("btn:") else -1
-        self._check_hover = CHECK_ROW_RECT.contains(pt)
+        hover_close = hit == "close"
+        hover_button = int(hit.split(":")[1]) if hit.startswith("btn:") else -1
+        check_hover = CHECK_ROW_RECT.contains(pt)
+        if (hover_close, hover_button, check_hover) != (
+            self._hover_close, self._hover_button, self._check_hover
+        ):
+            self.update()
+        self._hover_close = hover_close
+        self._hover_button = hover_button
+        self._check_hover = check_hover
         if self._drag_offset is not None:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
-        self.setCursor(Qt.CursorShape.PointingHandCursor if hit else (
+        self.setCursor(Qt.CursorShape.PointingHandCursor if (hit or check_hover) else (
             Qt.CursorShape.SizeAllCursor if pt.y() < 88 else Qt.CursorShape.ArrowCursor))
 
-    def mouseLeaveEvent(self, _event) -> None:
+    def leaveEvent(self, event) -> None:  # noqa: N802
         self._hover_close = False
         self._hover_button = -1
         self._check_hover = False
+        self._drag_offset = None
         self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -272,11 +282,15 @@ class WebDavForm(QDialog):
             focused = self._edits[i].hasFocus()
             _stroke_round(p, r, 12, _col(ACCENT, 175) if focused else _col(FAINT, 86), 1.3 if focused else 1.0)
 
+        if self._check_hover:
+            _fill_round(p, CHECK_ROW_RECT, 9, _col(ACCENT, 18))
+            _stroke_round(p, CHECK_ROW_RECT, 9, _col(ACCENT, 78), 1.0)
         if self._auto_sync:
             chk = CHECK_RECT
-            _fill_round(p, chk, 6, _grad(chk, _mix(ACCENT, (255, 255, 255), 0.10),
+            _fill_round(p, chk, 6, _grad(chk, _mix(ACCENT, (255, 255, 255), 0.10 + 0.12 * self._check_hover),
                                          ACCENT2, 45, 92, 66))
-            _stroke_round(p, chk, 6, _col(_mix(ACCENT, (255, 255, 255), 0.20), 205), 1.2)
+            _stroke_round(p, chk, 6, _col(_mix(ACCENT, (255, 255, 255), 0.20 + 0.25 * self._check_hover),
+                                          int(205 + self._check_hover * 40)), 1.2)
             tpen = QPen(_col(_mix(ACCENT, (255, 255, 255), 0.62)), 2.3)
             tpen.setCapStyle(Qt.PenCapStyle.RoundCap)
             tpen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
@@ -288,7 +302,10 @@ class WebDavForm(QDialog):
             ]))
         else:
             _fill_round(p, CHECK_RECT, 6, FIELD)
-            _stroke_round(p, CHECK_RECT, 6, _col(FAINT, 130), 1.15)
+            _stroke_round(p, CHECK_RECT, 6,
+                          _col(_mix(FAINT, ACCENT, 0.55) if self._check_hover else FAINT,
+                               180 if self._check_hover else 130),
+                          1.2 if self._check_hover else 1.15)
 
         _text(p, wd.CREDENTIAL_NOTE, F_NOTE, MUTED, NOTE_RECT.x(), NOTE_RECT.y() + 4)
         for i in range(4):

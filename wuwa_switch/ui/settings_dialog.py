@@ -75,6 +75,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("鸣潮 · 路径与资源设置")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
         self.setFixedSize(int(BASE_W), int(BASE_H))
         self._initial = settings.clone()
         self.result_status = None
@@ -300,22 +301,28 @@ class SettingsDialog(QDialog):
         for i, r in enumerate(self._button_rects):
             hover = 0.0 if self._busy else self._hover_anim[i]
             path = _round_path(r, 17)
+            if hover > 0.02:
+                _glow(p, r.center().x(), r.center().y() + 6, r.width() * 0.56,
+                      (88, 227, 210) if i == 2 else (GOLD if i == 0 else TEAL),
+                      int((20 if i == 2 else 32) * hover))
             if i == 2:
-                c1 = _mix((88, 227, 210), TEXT, hover * 0.16)
-                c2 = _mix((81, 163, 242), TEXT, hover * 0.11)
+                c1 = _mix((88, 227, 210), TEXT, hover * 0.22)
+                c2 = _mix((81, 163, 242), TEXT, hover * 0.16)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(_grad(r, (40, 64, 82) if self._busy else c1,
                                  (31, 51, 70) if self._busy else c2, 15))
                 p.drawPath(path)
+                _stroke_round(p, r, 17, _col((196, 255, 246), int(hover * 140)), 1.1 * hover)
                 _text_center(p, r, "正在应用…" if self._busy else labels[i], F_BUTTON,
                              (135, 157, 172) if self._busy else (12, 25, 37))
             else:
-                top = _mix((24, 33, 53), GOLD if i == 0 else TEAL, 0.045 + hover * 0.1)
+                top = _mix((24, 33, 53), GOLD if i == 0 else TEAL, 0.045 + hover * 0.14)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(_grad(r, top, (17, 25, 43), 90))
                 p.drawPath(path)
-                _stroke_round(p, r, 17, _col(GOLD if i == 0 else (130, 150, 180), int(80 + hover * 110)), 1.1)
-                _text_center(p, r, labels[i], F_BUTTON, _mix(TEXT_SOFT, TEXT, hover * 0.5))
+                _stroke_round(p, r, 17, _col(GOLD if i == 0 else (130, 150, 180), int(80 + hover * 130)),
+                              1.1 + hover * 0.45)
+                _text_center(p, r, labels[i], F_BUTTON, _mix(TEXT_SOFT, (255, 255, 255), hover * 0.7))
         _text(p, 228, 649, "自动扫描的是客户端目录内实际存在的画质资源；保存后主页卡片与直启参数会同步更新。",
               F_SMALL, MUTED)
 
@@ -339,7 +346,12 @@ class SettingsDialog(QDialog):
         pos = event.position()
         hit = self._hit(pos.x(), pos.y())
         self._hover_close = hit == "close"
-        self._hover_button = int(hit.split(":")[1]) if hit.startswith(("button:", "browse:")) else -1
+        if hit.startswith("button:"):
+            self._hover_button = int(hit.split(":")[1])
+        elif hit.startswith("browse:"):
+            self._hover_button = 3 + int(hit.split(":")[1])
+        else:
+            self._hover_button = -1
         self._hover_input = int(hit.split(":")[1]) if hit.startswith("input:") else -1
         if hit.startswith(("close", "button:", "browse:", "input:")):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -351,11 +363,13 @@ class SettingsDialog(QDialog):
             self.move(event.globalPosition().toPoint() - self._drag_offset)
         event.accept()
 
-    def mouseLeaveEvent(self, event):  # noqa: N802
+    def leaveEvent(self, event):  # noqa: N802
         self._hover_close = False
         self._hover_button = -1
         self._hover_input = -1
-        super().mouseLeaveEvent(event)
+        self._drag_offset = None
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event):  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton:
