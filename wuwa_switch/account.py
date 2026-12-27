@@ -154,8 +154,9 @@ def _snappy_decompress(data: bytes) -> bytes:
                 pos += 4
             if offset <= 0 or offset > len(output):
                 raise ValueError("Snappy 回溯距离无效")
+            start = len(output) - offset
             for i in range(copy_len):
-                output.append(output[-offset + i])
+                output.append(output[start + i])
     if len(output) != length:
         raise ValueError("Snappy 解压长度不匹配")
     return bytes(output)
@@ -203,12 +204,10 @@ def _read_table(table: bytes, state: dict) -> None:
         return
     footer = len(table) - 48
     pos = footer
-    _, n = _read_varint(table, pos, footer + 40)
-    pos += n
-    _, n = _read_varint(table, pos, footer + 40)
-    pos += n
-    index_offset, n = _read_varint(table, pos, footer + 40)
-    pos += n
+    # LevelDB footer: metaindex handle(offset,size) + index handle(offset,size) + padding
+    _, pos = _read_varint(table, pos, footer + 40)
+    _, pos = _read_varint(table, pos, footer + 40)
+    index_offset, pos = _read_varint(table, pos, footer + 40)
     index_size, _ = _read_varint(table, pos, footer + 40)
     for _, handle in _read_block_entries(_read_block(table, index_offset, index_size)):
         data_offset, n = _read_varint(handle, 0, len(handle))
