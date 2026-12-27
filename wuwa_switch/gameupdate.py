@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import os
 import urllib.request
@@ -28,6 +29,8 @@ class OfficialIndex:
     packs: dict[str, dict] = None  # type: ignore[assignment]
     predownload_packs: dict[str, dict] = None  # type: ignore[assignment]
     predownload_switch: bool = False
+    config_url: str = ""
+    background_function_code: str = ""
 
     def __post_init__(self):
         self.packs = self.packs or {}
@@ -46,12 +49,16 @@ class UpdateInfo:
     predownload_complete: bool = False
     hint: str = "正在核对官方版本…"
     badge: bool = False
+    index: OfficialIndex | None = None
 
 
 def _http_text(url: str, timeout: int = 12) -> str:
     req = urllib.request.Request(url, headers={"Accept": "*/*", "User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", "replace")
+        raw = resp.read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return raw.decode("utf-8", "replace")
 
 
 def decode_krapp(raw: bytes) -> str:
@@ -116,6 +123,10 @@ def parse_index(text: str, url: str = "") -> OfficialIndex:
             cdn = link.rstrip("/") + "/"
     config = root.get("config") or {}
     switch = str(config.get("predownloadSwitch") if isinstance(config, dict) else root.get("predownloadSwitch") or "")
+    function_code = config.get("functionCode") if isinstance(config, dict) else None
+    background_code = ""
+    if isinstance(function_code, dict):
+        background_code = str(function_code.get("background") or "").strip()
     pre = root.get("predownload") or {}
     predown_packs: dict[str, dict] = {}
     if isinstance(pre, dict):
@@ -125,6 +136,8 @@ def parse_index(text: str, url: str = "") -> OfficialIndex:
         packs=_parse_packs(root.get("resourcePacks")),
         predownload_packs=predown_packs,
         predownload_switch=switch.strip().lower() in ("1", "true", "yes", "on"),
+        config_url=url,
+        background_function_code=background_code,
     )
 
 
@@ -250,4 +263,5 @@ def check(region: Region, status: ManagerStatus | None = None, options: ManagerO
         predownload_complete=pre_complete,
         hint=hint,
         badge=badge or (not live and last_visible),
+        index=index,
     )

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_TITLE
+from .. import background as bg_media
 from ..account import AccountData, AccountSnapshot, snapshot_for
 from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo
 from ..region import Region, display_name, parse_region, region_key
@@ -325,6 +326,10 @@ class MainWindow(QWidget):
         self._icon_path = app_icon_path()
         self._app_pixmap = self._load_pixmap(self._icon_path, 42, 42)
         self._bg_pixmap = self._load_pixmap(os.path.join(root, "assets", "bg-home.jpg"), int(BASE_W), int(BASE_H), expand=True)
+        # 原版官方启动器高清动态背景：优先加载已缓存的帧包；首次运行由内置官方视频后台生成
+        self._bg_anim = bg_media.load_default_animation()
+        self._bg_refresh_running = False
+        self._bg_refresh_pending = None
         self._metric_icons = {
             name: self._load_pixmap(os.path.join(root, "assets", "account-icons", name + ".png"), 40, 40)
             for name in ("energy", "stored", "liveness", "battlepass")
@@ -361,6 +366,8 @@ class MainWindow(QWidget):
         self._poll.start()
         QTimer.singleShot(60, lambda: self._refresh(include_sizes=initial_sizes))
         QTimer.singleShot(500, self._load_optional_data)
+        if self._bg_anim is None:
+            QTimer.singleShot(120, self._prepare_builtin_background)
 
     @staticmethod
     def _load_pixmap(path: str, w: int, h: int, expand: bool = False) -> QPixmap | None:
@@ -426,9 +433,82 @@ class MainWindow(QWidget):
             self._update_check_done = True
             self._predownload_visible = info.predownload_visible
             self._predownload_complete = info.predownload_complete
+            # 跟随官方背景 feed：大版本换背景后自动获取
+            self._refresh_background(getattr(info, "index", None))
             self.update()
 
         self._run_bg(work, done, lambda _msg: None, show_error=False)
+
+    def _apply_background_animation(self, animation) -> None:
+        if animation is None:
+            return
+        old = self._bg_anim
+        if old is animation:
+            return
+        self._bg_anim = animation
+        if old is not None:
+            old.dispose()
+        self.update()
+
+    def _drain_background_pending(self) -> None:
+        pending = self._bg_refresh_pending
+        if pending is not None:
+            self._bg_refresh_pending = None
+            self._refresh_background(pending)
+
+    def _prepare_builtin_background(self) -> None:
+        """首次运行没有缓存帧包时，用内置官方背景视频在后台生成高清动画。"""
+        if self._bg_anim is not None or self._bg_refresh_running:
+            return
+        if not os.path.isfile(bg_media.builtin_video_path()):
+            return
+        self._bg_refresh_running = True
+        options = ManagerOptions.defaults()
+
+        def work():
+            return bg_media.prepare_builtin(options)
+
+        def done(result):
+            self._bg_refresh_running = False
+            if result is not None and result.changed:
+                self._apply_background_animation(bg_media.load_default_animation(options))
+            self._drain_background_pending()
+
+        def failed(_message):
+            self._bg_refresh_running = False
+            self._drain_background_pending()
+
+        self._run_bg(work, done, failed, show_error=False)
+
+    def _refresh_background(self, index) -> None:
+        """官方启动器背景 feed 自动更新：大版本换背景后下载新版视频、转帧包并热切换。"""
+        if index is None:
+            return
+        if not getattr(index, "background_function_code", "") or not getattr(index, "config_url", ""):
+            return
+        if self._bg_refresh_running:
+            self._bg_refresh_pending = index
+            return
+        self._bg_refresh_running = True
+        options = ManagerOptions.defaults()
+
+        def work():
+            return bg_media.refresh(options, index)
+
+        def done(result):
+            self._bg_refresh_running = False
+            if result is not None and result.changed:
+                animation = bg_media.load_default_animation(options)
+                if animation is not None:
+                    self._apply_background_animation(animation)
+                    self._flash("已自动切换新版官方背景动画")
+            self._drain_background_pending()
+
+        def failed(_message):
+            self._bg_refresh_running = False
+            self._drain_background_pending()
+
+        self._run_bg(work, done, failed, show_error=False)
 
     def _redeem_loaded(self, entries) -> None:
         self._redeems = dict(entries or {})
@@ -827,7 +907,12 @@ class MainWindow(QWidget):
     def _render_scene(self, p: QPainter) -> None:
         now = self._now
         full = _rect(0, 0, BASE_W, BASE_H)
-        if self._bg_pixmap is not None:
+        if self._bg_anim is not None:
+            # 与 C# 原版一致：纯净模式展示未压暗的高清动画，普通模式加渐变暗幕保证卡片可读
+            self._bg_anim.draw(p, QRectF(0, 0, BASE_W, BASE_H), now)
+            if not self._cards_hidden:
+                p.fillRect(full, _grad(full, (9, 14, 30), (6, 10, 22), 118, 158, 204))
+        elif self._bg_pixmap is not None:
             p.drawPixmap(0, 0, self._bg_pixmap)
             if not self._cards_hidden:
                 p.fillRect(full, _grad(full, (9, 14, 30), (6, 10, 22), 118, 158, 204))
@@ -843,7 +928,7 @@ class MainWindow(QWidget):
         _glow(p, 120, 205, 520, CN_A, 42 * cn_energy)
         _glow(p, 1045, 230, 550, GL_A, 48 * gl_energy)
         _glow(p, 580, 690, 520, (92, 106, 224), 19)
-        if self._bg_pixmap is None:
+        if self._bg_anim is None and self._bg_pixmap is None:
             self._draw_animated_backdrop(p, now)
 
         for star in self._stars:
