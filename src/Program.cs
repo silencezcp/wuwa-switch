@@ -2929,13 +2929,6 @@ namespace WuWaSwitch
             }
             if (_status.LauncherRunning)
             {
-                string names = String.Join("、", _status.LauncherProcesses.ToArray());
-                DialogResult answer = ModernMessageBox.Show(this,
-                    "即将结束官方启动器进程（" + names + "）。\n\n" +
-                    "· 只结束启动器进程，不会关闭正在运行的游戏、更新器或反作弊服务\n" +
-                    "· 请先保存启动器内的操作，未保存内容可能丢失\n\n确认要关闭官方启动器吗？",
-                    "关闭启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-                if (answer != DialogResult.Yes) return;
                 KillGameResult result = null;
                 SetBusy("正在关闭官方启动器…");
                 try
