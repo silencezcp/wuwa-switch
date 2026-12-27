@@ -133,9 +133,15 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'git push tag failed' }
     }
 
-    # ---- pyappify 打包（从 Gitee 仓库的版本标签取代码，内置 Python 3.12.10 与依赖）
+    # ---- pyappify 打包（从 Gitee 仓库的版本标签取代码，内置 Python 3.12.10 与依赖；复用 pip 缓存）
+    $pipCache = Join-Path $dist 'pyappify-pip-cache'
     if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
+    if (Test-Path -LiteralPath $pipCache) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $out 'cache') | Out-Null
+        Move-Item -Path (Join-Path $pipCache '*') -Destination (Join-Path $out 'cache') -Force
+        Remove-Item -LiteralPath $pipCache -Force
+    }
     $env:PIP_INDEX_URL = 'https://mirrors.aliyun.com/pypi/simple/'
     try {
         & $builder -c setup -p release --app-root $root --output-dir $out --setup-version $tag
@@ -147,10 +153,15 @@ try {
     $appDir = Join-Path $out 'data\apps\WuWa-Switch'
     if (-not (Test-Path -LiteralPath (Join-Path $appDir 'working\main.py'))) { throw 'packaged app is missing working\main.py' }
 
+    # pip 缓存移出输出目录：不进便携包，供下次构建复用
+    if (Test-Path -LiteralPath (Join-Path $out 'cache')) {
+        Move-Item -LiteralPath (Join-Path $out 'cache') -Destination $pipCache
+    }
+
     # 启动器（pyappify.exe 改名）与配置放到发布目录根部
     Copy-Item -LiteralPath $launcher -Destination (Join-Path $out 'WuWa-Switch.exe') -Force
     Copy-Item -LiteralPath (Join-Path $root 'pyappify.yml') -Destination (Join-Path $out 'pyappify.yml') -Force
-    foreach ($extra in @('cache', 'logs', 'EBWebView')) {
+    foreach ($extra in @('logs', 'EBWebView')) {
         $extraPath = Join-Path $out $extra
         if (Test-Path -LiteralPath $extraPath) { Remove-Item -LiteralPath $extraPath -Recurse -Force }
     }
