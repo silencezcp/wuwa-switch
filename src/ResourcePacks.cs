@@ -1511,4 +1511,150 @@ namespace WuWaSwitch
             return reports;
         }
     }
+
+    public sealed class IntegrityFlagSnapshot
+    {
+        public int Version;
+        public DateTime VerifiedUtc;
+        public Dictionary<string, string> Fingerprints = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, TierIntegrity> Reports = new Dictionary<string, TierIntegrity>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Persists the last successful completeness pass as a "verified" flag so restarting
+    /// the tool shows the known results immediately instead of scanning every tier again.
+    /// The flag is bound to a fingerprint of each region's client directory, game version
+    /// and per-tier bundle versions; local mutations invalidate or rewrite it.
+    /// </summary>
+    public static class ResourceIntegrityFlagStore
+    {
+        public const int FormatVersion = 1;
+
+        public static string PathFor(string appRoot)
+        {
+            if (String.IsNullOrEmpty(appRoot)) return null;
+            return Path.Combine(appRoot, "cache", "integrity-verified.json");
+        }
+
+        public static string Fingerprint(ManagerOptions options, Region region, string gameVersion)
+        {
+            string clientDir = "";
+            try { clientDir = ResourcePackPlanner.ResolveClientDir(options, region) ?? ""; }
+            catch { }
+            StringBuilder builder = new StringBuilder();
+            builder.Append(Directory.Exists(clientDir) ? "1" : "0");
+            builder.Append('|').Append((clientDir ?? "").TrimEnd('\\', '/').ToLowerInvariant());
+            builder.Append('|').Append((gameVersion ?? "").Trim());
+            foreach (string tier in ResourceIntegrityChecker.Tiers)
+            {
+                builder.Append('|');
+                try { builder.Append(ResourcePackPlanner.LocalBundleVersion(clientDir, tier) ?? ""); }
+                catch { }
+            }
+            return builder.ToString();
+        }
+
+        public static void Save(string appRoot, IDictionary<string, TierIntegrity> reports,
+            IDictionary<string, string> fingerprints, DateTime verifiedUtc)
+        {
+            string path = PathFor(appRoot);
+            if (path == null || reports == null || fingerprints == null) return;
+            try
+            {
+                Dictionary<string, object> root = new Dictionary<string, object>();
+                root["version"] = FormatVersion;
+                root["verifiedUtcTicks"] = verifiedUtc.ToUniversalTime().Ticks;
+                Dictionary<string, object> fp = new Dictionary<string, object>();
+                foreach (KeyValuePair<string, string> pair in fingerprints) fp[pair.Key] = pair.Value ?? "";
+                root["fingerprints"] = fp;
+                List<object> entries = new List<object>();
+                foreach (KeyValuePair<string, TierIntegrity> pair in reports)
+                {
+                    TierIntegrity report = pair.Value;
+                    if (report == null || !report.Checked) continue;
+                    Dictionary<string, object> item = new Dictionary<string, object>();
+                    item["key"] = pair.Key;
+                    item["tier"] = report.Tier ?? "";
+                    item["complete"] = report.Complete;
+                    item["total"] = report.Total;
+                    item["existing"] = report.Existing;
+                    item["missing"] = report.Missing;
+                    item["sizeMismatch"] = report.SizeMismatch;
+                    item["md5Mismatch"] = report.Md5Mismatch;
+                    item["missingBytes"] = report.MissingBytes;
+                    item["checkedUtcTicks"] = report.CheckedUtc.ToUniversalTime().Ticks;
+                    entries.Add(item);
+                }
+                root["reports"] = entries;
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(temp, JsonCodec.Stringify(root), new UTF8Encoding(false));
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(temp, path);
+            }
+            catch { }
+        }
+
+        public static IntegrityFlagSnapshot Load(string appRoot)
+        {
+            string path = PathFor(appRoot);
+            if (path == null || !File.Exists(path)) return null;
+            try
+            {
+                IDictionary<string, object> root = JsonCodec.Parse(File.ReadAllText(path, Encoding.UTF8)) as IDictionary<string, object>;
+                if (root == null || JsonCodec.Int(root, "version", false) != FormatVersion) return null;
+                long verifiedTicks = JsonCodec.Long(root, "verifiedUtcTicks", false);
+                if (verifiedTicks <= 0 || verifiedTicks > DateTime.MaxValue.Ticks) return null;
+                IntegrityFlagSnapshot snapshot = new IntegrityFlagSnapshot();
+                snapshot.Version = FormatVersion;
+                snapshot.VerifiedUtc = new DateTime(verifiedTicks, DateTimeKind.Utc);
+
+                object fpObject;
+                IDictionary<string, object> fp = root.TryGetValue("fingerprints", out fpObject)
+                    ? fpObject as IDictionary<string, object> : null;
+                if (fp == null) return null;
+                foreach (KeyValuePair<string, object> pair in fp)
+                {
+                    if (!(pair.Value is string)) return null;
+                    snapshot.Fingerprints[pair.Key] = (string)pair.Value;
+                }
+
+                object reportsObject;
+                if (!root.TryGetValue("reports", out reportsObject)) return null;
+                foreach (object itemObject in JsonCodec.Array(reportsObject, "校验标记"))
+                {
+                    IDictionary<string, object> item = itemObject as IDictionary<string, object>;
+                    if (item == null) return null;
+                    string key = JsonCodec.Str(item, "key");
+                    string tier = JsonCodec.Str(item, "tier");
+                    if (String.IsNullOrEmpty(key) || String.IsNullOrEmpty(tier)) return null;
+                    TierIntegrity report = new TierIntegrity();
+                    report.Tier = tier;
+                    report.Checked = true;
+                    object completeValue;
+                    report.Complete = item.TryGetValue("complete", out completeValue) && completeValue is bool && (bool)completeValue;
+                    report.Total = JsonCodec.Int(item, "total", false);
+                    report.Existing = JsonCodec.Int(item, "existing", false);
+                    report.Missing = JsonCodec.Int(item, "missing", false);
+                    report.SizeMismatch = JsonCodec.Int(item, "sizeMismatch", false);
+                    report.Md5Mismatch = JsonCodec.Int(item, "md5Mismatch", false);
+                    report.MissingBytes = JsonCodec.Long(item, "missingBytes", false);
+                    long checkedTicks = JsonCodec.Long(item, "checkedUtcTicks", false);
+                    if (checkedTicks > 0 && checkedTicks <= DateTime.MaxValue.Ticks)
+                        report.CheckedUtc = new DateTime(checkedTicks, DateTimeKind.Utc);
+                    snapshot.Reports[key] = report;
+                }
+                return snapshot.Reports.Count > 0 ? snapshot : null;
+            }
+            catch { return null; }
+        }
+
+        public static void Delete(string appRoot)
+        {
+            string path = PathFor(appRoot);
+            if (path == null) return;
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch { }
+        }
+    }
 }

@@ -198,6 +198,45 @@ internal static class ResourcePackTests
             Assert(manifestFetchCalls == 2 && uncached.Length == manifestBytes.Length,
                 "without a cache directory the manifest is always fetched fresh");
 
+            // Verified flag persists a successful pass and is bound to a path/version fingerprint.
+            string flagRoot = Path.Combine(root, "flag-app");
+            ManagerOptions flagOptions = new ManagerOptions();
+            flagOptions.AppRoot = flagRoot;
+            flagOptions.LauncherChinaDir = launcher;
+            flagOptions.LauncherGlobalDir = Path.Combine(root, "launcher-global");
+            flagOptions.ChinaSnapshotDirOverride = client;
+            string flagFp = ResourceIntegrityFlagStore.Fingerprint(flagOptions, Region.China, "4.0.0");
+            Dictionary<string, string> flagFps = new Dictionary<string, string>();
+            flagFps["cn"] = flagFp;
+            flagFps["global"] = ResourceIntegrityFlagStore.Fingerprint(flagOptions, Region.Global, "");
+            Dictionary<string, TierIntegrity> flagReports = new Dictionary<string, TierIntegrity>();
+            TierIntegrity flagUhd = new TierIntegrity();
+            flagUhd.Tier = "uhd"; flagUhd.Checked = true; flagUhd.Complete = true;
+            flagUhd.Total = 2; flagUhd.Existing = 2; flagUhd.CheckedUtc = checkNow;
+            flagReports["cn:uhd"] = flagUhd;
+            TierIntegrity flagHd = new TierIntegrity();
+            flagHd.Tier = "hd"; flagHd.Checked = true; flagHd.Complete = false;
+            flagHd.Total = 2; flagHd.Existing = 1; flagHd.Missing = 1; flagHd.MissingBytes = 99; flagHd.CheckedUtc = checkNow;
+            flagReports["cn:hd"] = flagHd;
+            ResourceIntegrityFlagStore.Save(flagRoot, flagReports, flagFps, checkNow);
+            IntegrityFlagSnapshot flagLoaded = ResourceIntegrityFlagStore.Load(flagRoot);
+            Assert(flagLoaded != null && flagLoaded.Fingerprints["cn"] == flagFp &&
+                flagLoaded.VerifiedUtc == checkNow &&
+                flagLoaded.Reports["cn:uhd"].Complete && flagLoaded.Reports["cn:uhd"].Total == 2 &&
+                !flagLoaded.Reports["cn:hd"].Complete && flagLoaded.Reports["cn:hd"].Missing == 1 &&
+                flagLoaded.Reports["cn:hd"].MissingBytes == 99,
+                "verified flag round-trips tier reports and fingerprints");
+            string updatedConfig = Json(Dict("appId", "10003", "version", "", "state", "",
+                "bundles", Dict("UHD", Dict("version", "4.0.0", "state", "", "resourcePacks", new object[] { "common", "uhd" }))));
+            File.WriteAllText(Path.Combine(client, "launcherDownloadConfig.json"), updatedConfig, new UTF8Encoding(false));
+            string changedFp = ResourceIntegrityFlagStore.Fingerprint(flagOptions, Region.China, "4.0.0");
+            Assert(changedFp != flagFp, "fingerprint changes when a local bundle version changes");
+            File.WriteAllText(Path.Combine(client, "launcherDownloadConfig.json"), localConfig, new UTF8Encoding(false));
+            File.WriteAllText(ResourceIntegrityFlagStore.PathFor(flagRoot), "{broken");
+            Assert(ResourceIntegrityFlagStore.Load(flagRoot) == null, "corrupt verified flag is ignored");
+            ResourceIntegrityFlagStore.Delete(flagRoot);
+            Assert(ResourceIntegrityFlagStore.Load(flagRoot) == null, "deleting the verified flag leaves no stale result");
+
             // Both the UI tier button and the CLI must resolve the same client directory.
             ManagerOptions opts = new ManagerOptions();
             opts.AppRoot = Path.Combine(root, "switch");

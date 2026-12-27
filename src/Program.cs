@@ -265,6 +265,7 @@ namespace WuWaSwitch
         private DateTime _integrityVerifiedUtc = DateTime.MinValue;
         private int _integrityGeneration;
         private bool _integrityRestart;
+        private Dictionary<string, string> _integrityCheckFingerprints;
         private const double IntegrityRefreshSeconds = 300.0;
         private string _updateHint = "";
         private bool _updateBadge;
@@ -680,6 +681,7 @@ namespace WuWaSwitch
             _integrityBusy = true;
             _integrityRestart = false;
             _lastIntegrityUtc = DateTime.UtcNow;
+            _integrityCheckFingerprints = BuildIntegrityFingerprints();
             int generation = ++_integrityGeneration;
             Thread worker = new Thread(delegate()
             {
@@ -743,12 +745,60 @@ namespace WuWaSwitch
         }
 
         // Local files may have changed (cleanup, download, update, settings), so any
-        // in-flight check from before the change must be discarded.
+        // in-flight check from before the change must be discarded and the persisted
+        // "verified" flag must no longer be trusted.
         private void InvalidateIntegrity()
         {
             _integrityVerifiedUtc = DateTime.MinValue;
+            ResourceIntegrityFlagStore.Delete(_manager.Options.AppRoot);
             _integrityGeneration++;
             if (_integrityBusy) _integrityRestart = true;
+        }
+
+        private Dictionary<string, string> BuildIntegrityFingerprints()
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            ManagerOptions options = _manager.Options;
+            ManagerStatus status = _status;
+            foreach (Region region in Regions.All)
+            {
+                string version = "";
+                if (status != null)
+                {
+                    RegionSnapshotInfo info = status.Regions.FirstOrDefault(x => x.Region == region);
+                    if (info != null && info.GameVersion != null) version = info.GameVersion;
+                }
+                map[Regions.Key(region)] = ResourceIntegrityFlagStore.Fingerprint(options, region, version);
+            }
+            return map;
+        }
+
+        // Reuses the persisted result of the last successful pass when nothing changed,
+        // so starting the tool does not rescan every tier again.
+        private bool TryApplyIntegrityFlag()
+        {
+            IntegrityFlagSnapshot flag = ResourceIntegrityFlagStore.Load(_manager.Options.AppRoot);
+            if (flag == null) return false;
+            Dictionary<string, string> current = BuildIntegrityFingerprints();
+            if (current.Count != flag.Fingerprints.Count) return false;
+            foreach (KeyValuePair<string, string> pair in current)
+            {
+                string saved;
+                if (!flag.Fingerprints.TryGetValue(pair.Key, out saved) ||
+                    !String.Equals(saved, pair.Value, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            foreach (Region region in Regions.All)
+                foreach (string tier in ResourceIntegrityChecker.Tiers)
+                {
+                    TierIntegrity report;
+                    if (!flag.Reports.TryGetValue(ResourceIntegrityChecker.Key(region, tier), out report) ||
+                        report == null || !report.Checked) return false;
+                }
+            foreach (KeyValuePair<string, TierIntegrity> pair in flag.Reports) _integrity[pair.Key] = pair.Value;
+            _integrityVerifiedUtc = DateTime.UtcNow;
+            _lastIntegrityUtc = DateTime.UtcNow;
+            _manager.Log("UI integrity flag reused; savedAt=" + flag.VerifiedUtc.ToString("o"));
+            return true;
         }
 
         // Each tier is published as soon as its own manifest check finishes, so one slow
@@ -797,6 +847,11 @@ namespace WuWaSwitch
             _manager.Log("UI integrity check complete; completeTiers=" + completeTiers + "/" +
                 (Regions.All.Length * ResourceIntegrityChecker.Tiers.Length) + (anyError ? " (with errors)" : ""));
             _integrityVerifiedUtc = anyError ? DateTime.MinValue : DateTime.UtcNow;
+            if (anyError)
+                ResourceIntegrityFlagStore.Delete(_manager.Options.AppRoot);
+            else
+                ResourceIntegrityFlagStore.Save(_manager.Options.AppRoot, _integrity,
+                    _integrityCheckFingerprints ?? BuildIntegrityFingerprints(), _integrityVerifiedUtc);
             Invalidate();
         }
 
@@ -820,7 +875,12 @@ namespace WuWaSwitch
                 string clientDir = ResourcePackPlanner.ResolveClientDir(options, region);
                 TierIntegrity report = ResourceIntegrityChecker.CheckTier(index, region, tier, clientDir, false,
                     ManifestFetchFor(index, tier, ManifestCacheDir()));
-                if (report.Checked) _integrity[ResourceIntegrityChecker.Key(region, tier)] = report;
+                if (report.Checked)
+                {
+                    _integrity[ResourceIntegrityChecker.Key(region, tier)] = report;
+                    // A fresh on-demand result supersedes the persisted snapshot.
+                    ResourceIntegrityFlagStore.Delete(_manager.Options.AppRoot);
+                }
                 return report;
             }
             catch (Exception ex)
@@ -1009,7 +1069,7 @@ namespace WuWaSwitch
             _lastFrame = _clock.Elapsed.TotalSeconds;
             ShowResidentTray();
             StartHomeAccountRefresh();
-            StartIntegrityCheck();
+            if (!TryApplyIntegrityFlag()) StartIntegrityCheck();
         }
 
         /// <summary>Creates the tray icon at startup so it stays resident for the whole session.</summary>
@@ -1308,7 +1368,9 @@ namespace WuWaSwitch
             if (!_accountBusy && (DateTime.UtcNow - _accountLastAttemptUtc).TotalSeconds >= AccountAutoRefreshSeconds)
                 StartHomeAccountRefresh();
             if (!_integrityBusy && (DateTime.UtcNow - _lastIntegrityUtc).TotalSeconds >= IntegrityRefreshSeconds)
-                StartIntegrityCheck();
+            {
+                if (!TryApplyIntegrityFlag()) StartIntegrityCheck();
+            }
             if (!_updateCheckBusy && (DateTime.UtcNow - _lastUpdateCheckUtc).TotalSeconds >= UpdateCheckSeconds)
                 StartUpdateCheck();
             if (!_redeemBusy && (DateTime.UtcNow - _lastRedeemFetchUtc).TotalSeconds >= RedeemRefreshSeconds)
