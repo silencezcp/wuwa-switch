@@ -109,28 +109,40 @@ try {
     # ---- 提交、打标签并推送到 Gitee（更新源就是仓库标签）
     if (Test-Path -LiteralPath (Join-Path $root '.git')) {
         if (-not $git) { throw 'git not found; cannot commit/tag/push the update source' }
-        $changes = & $git status --porcelain
-        if ($changes) {
-            & $git add -A
-            & $git commit -m "Python 版发布 $currentVersion"
-            if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
-        }
-        $existingTag = & $git tag --list $tag
-        if (-not $existingTag) {
-            & $git tag $tag
-            if ($LASTEXITCODE -ne 0) { throw 'git tag failed' }
-        } else {
-            $tagCommit = (& $git rev-list -n 1 $tag).Trim()
-            $headCommit = (& $git rev-parse HEAD).Trim()
-            if ($tagCommit -ne $headCommit) {
-                Write-Host "Retag $tag -> $headCommit"
-                & $git tag -f $tag | Out-Null
+        # 构建期间临时停用 post-commit 钩子（避免重复推送），统一由下面显式提交/推送
+        $hookPath = Join-Path $root '.git\hooks\post-commit'
+        $hookBackup = $hookPath + '.build-tmp'
+        if (Test-Path -LiteralPath $hookPath) { Move-Item -LiteralPath $hookPath -Destination $hookBackup -Force }
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $changes = & $git status --porcelain
+            if ($changes) {
+                & $git add -A
+                & $git commit -m "Python 版发布 $currentVersion"
+                if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
             }
+            $existingTag = & $git tag --list $tag
+            if (-not $existingTag) {
+                & $git tag $tag
+                if ($LASTEXITCODE -ne 0) { throw 'git tag failed' }
+            } else {
+                $tagCommit = (& $git rev-list -n 1 $tag).Trim()
+                $headCommit = (& $git rev-parse HEAD).Trim()
+                if ($tagCommit -ne $headCommit) {
+                    Write-Host "Retag $tag -> $headCommit"
+                    & $git tag -f $tag | Out-Null
+                }
+            }
+            & $git push origin HEAD
+            if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
+            & $git push -f origin $tag
+            if ($LASTEXITCODE -ne 0) { throw 'git push tag failed' }
         }
-        & $git push origin HEAD
-        if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
-        & $git push -f origin $tag
-        if ($LASTEXITCODE -ne 0) { throw 'git push tag failed' }
+        finally {
+            $ErrorActionPreference = $prevEap
+            if (Test-Path -LiteralPath $hookBackup) { Move-Item -LiteralPath $hookBackup -Destination $hookPath -Force }
+        }
     }
 
     # ---- pyappify 打包（从 Gitee 仓库的版本标签取代码，内置 Python 3.12.10 与依赖；复用 pip 缓存）
@@ -143,11 +155,14 @@ try {
         Remove-Item -LiteralPath $pipCache -Force
     }
     $env:PIP_INDEX_URL = 'https://mirrors.aliyun.com/pypi/simple/'
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
         & $builder -c setup -p release --app-root $root --output-dir $out --setup-version $tag
         if ($LASTEXITCODE -ne 0) { throw "pyappify-builder failed with exit code $LASTEXITCODE" }
     }
     finally {
+        $ErrorActionPreference = $prevEap
         Remove-Item Env:PIP_INDEX_URL -ErrorAction SilentlyContinue
     }
     $appDir = Join-Path $out 'data\apps\WuWa-Switch'
