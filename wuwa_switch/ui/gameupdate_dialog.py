@@ -28,7 +28,7 @@ from .predownload_dialog import _format_eta, _format_size, _format_speed
 
 DESIGN_W = 1280.0
 DESIGN_H = 760.0
-WIN_W, WIN_H = 1080, 640
+WIN_W, WIN_H = 1280, 760
 SCALE = WIN_W / DESIGN_W
 
 BG_A = (21, 29, 50)

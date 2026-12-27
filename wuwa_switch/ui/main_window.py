@@ -40,6 +40,7 @@ from ..region import Region, display_name, parse_region, region_key
 from ..settings import AppSettings, AppSettingsStore, SettingsApplier
 from .settings_dialog import SettingsDialog
 from .theme import app_icon_path
+from .windowing import align_to_parent
 
 from .painter import (
     BASE_W,
@@ -1982,6 +1983,7 @@ class MainWindow(QWidget):
                                   self._get_launch_tier(self._selected), self)
         self._game_update_dialog = dialog
         dialog.finished.connect(lambda _code: (self._refresh(True), self._start_update_check()))
+        align_to_parent(dialog)
         dialog.show()
         dialog.start()
 
@@ -1999,6 +2001,7 @@ class MainWindow(QWidget):
         dialog = PredownloadDialog(self._manager.options,
                                    self._selected, self._get_launch_tier(self._selected), self)
         self._predownload_dialog = dialog
+        align_to_parent(dialog)
         dialog.show()
         dialog.start()
 
@@ -2008,7 +2011,9 @@ class MainWindow(QWidget):
         except ImportError:
             self._flash("抽卡档案模块正在复刻中")
             return
-        GachaDialog(self._selected, self).exec()
+        dialog = GachaDialog(self._selected, self)
+        align_to_parent(dialog)
+        dialog.exec()
 
     def _on_cleanup(self) -> None:
         try:
@@ -2016,7 +2021,9 @@ class MainWindow(QWidget):
         except ImportError:
             self._flash("资源清理模块正在复刻中")
             return
-        CleanupDialog(self._selected, self).exec()
+        dialog = CleanupDialog(self._selected, self)
+        align_to_parent(dialog)
+        dialog.exec()
 
     def _open_settings(self) -> None:
         initial = self._settings
@@ -2025,6 +2032,7 @@ class MainWindow(QWidget):
             initial.china_launch_tier = ""
             initial.global_launch_tier = ""
         dialog = SettingsDialog(initial, self)
+        align_to_parent(dialog)
         if dialog.exec() == SettingsDialog.DialogCode.Accepted:
             self._flash("设置已保存")
             self._refresh(True)

@@ -377,7 +377,11 @@ class GachaDialog(QDialog):
                 self._status_message = "WebDAV 云同步模块加载失败。"
                 self.update()
                 return
-            WebDavForm(self).exec()
+            from .windowing import align_to_parent
+
+            dialog = WebDavForm(self)
+            align_to_parent(dialog)
+            dialog.exec()
             self.reload_archive()
             self._status_message = "WebDAV 云同步窗口已关闭。"
             self.update()
