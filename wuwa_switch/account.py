@@ -17,11 +17,13 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .region import Region
+from .region import Region, region_key
 
 GLOBAL_ENDPOINT = "https://pc-launcher-sdk-api.kurogame.net/game/queryRole"
 CHINA_ENDPOINT = "https://pc-launcher-sdk-api.kurogame.com/game/queryRole"
 TABLE_MAGIC = b"\x57\xfb\x80\x8b\x24\x75\x47\xdb"
+ACCOUNT_CACHE_SCHEMA = "wuwa-switch-account-cache"
+ACCOUNT_CACHE_NAME = "account-cache.json"
 
 
 class AccountException(Exception):
@@ -468,21 +470,148 @@ def refresh_session(session: LauncherSession) -> AccountSnapshot:
     raise AccountException(str(last_error or "无法读取实时账号数据。"))
 
 
-def snapshot_for(region: Region, allow_live: bool = True) -> AccountSnapshot | None:
-    """返回所选区服的实时账号快照；优先实时查询，失败时回退到本地缓存快照。"""
-    candidates = [s for s in read_candidates() if s.region_enum is region]
-    if not candidates:
+def cache_path(app_root: str | None = None) -> str:
+    root = app_root or os.environ.get("WUWA_SWITCH_HOME") or r"E:\WuWa Switch"
+    return os.path.join(root, ACCOUNT_CACHE_NAME)
+
+
+def _entry_from_snapshot(snapshot: AccountSnapshot) -> dict:
+    d = snapshot.data
+    bp = d.battle_pass
+    return {
+        "is_live": bool(snapshot.is_live),
+        "refreshed_at": snapshot.refreshed_at,
+        "saved_unix_ms": int(time.time() * 1000),
+        "data": {
+            "name": d.name,
+            "player_id": d.player_id,
+            "level": d.level,
+            "world_level": d.world_level,
+            "energy": d.energy,
+            "max_energy": d.max_energy,
+            "energy_recover_time": d.energy_recover_time,
+            "store_energy": d.store_energy,
+            "max_store_energy": d.max_store_energy,
+            "liveness": d.liveness,
+            "liveness_max": d.liveness_max,
+            "battle_pass": {
+                "level": bp.level,
+                "week_exp": bp.week_exp,
+                "week_max_exp": bp.week_max_exp,
+                "exp": bp.exp,
+                "exp_limit": bp.exp_limit,
+            },
+            "as_of_unix_ms": d.as_of_unix_ms,
+        },
+    }
+
+
+def _snapshot_from_entry(region: Region, entry: dict) -> AccountSnapshot | None:
+    if not isinstance(entry, dict):
         return None
-    session = candidates[0]
-    if allow_live and session.can_refresh_live:
+    raw = entry.get("data")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        bp = raw.get("battle_pass") or {}
+        data = AccountData(
+            name=str(raw.get("name") or ""),
+            player_id=int(raw.get("player_id") or 0),
+            level=int(raw.get("level") or 0),
+            world_level=int(raw.get("world_level") or 0),
+            energy=int(raw.get("energy") or 0),
+            max_energy=int(raw.get("max_energy") or 240),
+            energy_recover_time=int(raw.get("energy_recover_time") or 0),
+            store_energy=int(raw.get("store_energy") or 0),
+            max_store_energy=int(raw.get("max_store_energy") or 480),
+            liveness=int(raw.get("liveness") or 0),
+            liveness_max=int(raw.get("liveness_max") or 100),
+            battle_pass=BattlePass(
+                level=int(bp.get("level") or 0),
+                week_exp=int(bp.get("week_exp") or 0),
+                week_max_exp=int(bp.get("week_max_exp") or 0),
+                exp=int(bp.get("exp") or 0),
+                exp_limit=int(bp.get("exp_limit") or 0),
+            ),
+            as_of_unix_ms=int(raw.get("as_of_unix_ms") or 0),
+        )
+    except (TypeError, ValueError):
+        return None
+    if data.player_id <= 0 or not data.name or data.max_energy <= 0:
+        return None
+    return AccountSnapshot(
+        region=region,
+        data=data,
+        is_live=bool(entry.get("is_live", False)),
+        refreshed_at=str(entry.get("refreshed_at") or ""),
+    )
+
+
+def _load_cache_doc(path: str) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            doc = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(doc, dict) or doc.get("schema") != ACCOUNT_CACHE_SCHEMA:
+        return {}
+    snapshots = doc.get("snapshots")
+    return snapshots if isinstance(snapshots, dict) else {}
+
+
+def load_cached_snapshot(region: Region, cache_file: str | None = None) -> AccountSnapshot | None:
+    """快速读取本地持久化的账号快照（供界面启动时立即显示）。"""
+    snapshots = _load_cache_doc(cache_file or cache_path())
+    return _snapshot_from_entry(region, snapshots.get(region_key(region), {}))
+
+
+def save_cached_snapshot(snapshot: AccountSnapshot, cache_file: str | None = None) -> None:
+    target = cache_file or cache_path()
+    snapshots = _load_cache_doc(target)
+    snapshots[region_key(snapshot.region)] = _entry_from_snapshot(snapshot)
+    doc = {"schema": ACCOUNT_CACHE_SCHEMA, "snapshots": snapshots}
+    try:
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
+def snapshot_for(
+    region: Region, allow_live: bool = True, cache_file: str | None = None,
+) -> AccountSnapshot | None:
+    """返回所选区服的账号快照。
+
+    优先实时查询；失败时取官方启动器离线快照与本地持久化快照中较新的一份。
+    实时数据与离线回退都会写入本地缓存，供下次启动立即显示。
+    """
+    candidates = [s for s in read_candidates() if s.region_enum is region]
+    session = candidates[0] if candidates else None
+    attempted_live = bool(allow_live and session is not None and session.can_refresh_live)
+    if attempted_live:
         try:
-            return refresh_session(session)
+            snapshot = refresh_session(session)
+            save_cached_snapshot(snapshot, cache_file)
+            return snapshot
         except Exception:  # noqa: BLE001 - 实时失败时改用离线快照
             pass
-    if session.cached is not None:
+    local = load_cached_snapshot(region, cache_file)
+    offline: AccountSnapshot | None = None
+    if session is not None and session.cached is not None:
         stamp = (
             datetime.fromtimestamp(session.cached.as_of_unix_ms / 1000).strftime("%H:%M:%S")
             if session.cached.as_of_unix_ms > 0 else ""
         )
-        return AccountSnapshot(region=region, data=session.cached, is_live=False, refreshed_at=stamp)
-    return None
+        offline = AccountSnapshot(region=region, data=session.cached, is_live=False, refreshed_at=stamp)
+    if offline is not None and (local is None or offline.data.as_of_unix_ms >= local.data.as_of_unix_ms):
+        save_cached_snapshot(offline, cache_file)
+        return offline
+    if local is not None and attempted_live:
+        # 本次实时刷新失败，标记为离线回退而不沿用旧的“实时数据”状态
+        return AccountSnapshot(
+            region=local.region, data=local.data, is_live=False, refreshed_at=local.refreshed_at,
+        )
+    return local

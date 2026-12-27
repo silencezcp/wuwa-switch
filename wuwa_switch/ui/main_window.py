@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_TITLE
 from .. import background as bg_media
-from ..account import AccountData, AccountSnapshot, snapshot_for
+from ..account import AccountData, AccountSnapshot, load_cached_snapshot, snapshot_for
 from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo
 from ..region import Region, display_name, parse_region, region_key
 from ..settings import AppSettings, AppSettingsStore, SettingsApplier
@@ -525,13 +525,14 @@ class MainWindow(QWidget):
         self.update()
 
     def _refresh_accounts(self) -> None:
+        region = self._selected
+        if region not in self._account_snapshots:
+            cached = load_cached_snapshot(region)
+            if cached is not None:
+                self._account_snapshots[region] = cached
+                self.update()
         if self._account_busy:
             return
-        region = self._selected
-        cached = snapshot_for(region, allow_live=False)
-        if cached is not None:
-            self._account_snapshots[region] = cached
-            self.update()
         self._account_busy = True
         self._account_last_attempt = time.time()
 
@@ -545,11 +546,15 @@ class MainWindow(QWidget):
             if snap is not None:
                 self._account_snapshots[reg] = snap
             self.update()
+            if reg is not self._selected:
+                self._refresh_accounts()
 
         def err(message):
             self._account_busy = False
             self._account_errors[region] = message
             self.update()
+            if region is not self._selected:
+                self._refresh_accounts()
 
         self._run_bg(work, done, err, show_error=False)
 
@@ -830,6 +835,12 @@ class MainWindow(QWidget):
             setattr(self, attr, getattr(self, attr) + (target - getattr(self, attr)) * step)
         for i in range(6):
             self._tier_hover[i] += ((1.0 if self._hover_tier == i else 0.0) - self._tier_hover[i]) * step
+        if (
+            not self._account_busy
+            and self.isVisible()
+            and time.time() - self._account_last_attempt >= 300
+        ):
+            self._refresh_accounts()
         self.update()
 
     def _refresh(self, include_sizes: bool = False) -> None:

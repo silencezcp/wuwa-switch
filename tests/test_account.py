@@ -52,3 +52,96 @@ def test_read_table_footer_handles():
     state: dict = {}
     account._read_table(table, state)
     assert state[user_key.hex()][2] == value
+
+
+def _sample_snapshot(region, *, stamp_ms=1_798_000_000_000, is_live=True, name="silence"):
+    data = account.AccountData(
+        name=name,
+        player_id=105047899,
+        level=80,
+        world_level=8,
+        energy=8,
+        max_energy=240,
+        energy_recover_time=stamp_ms + 3600_000,
+        store_energy=0,
+        max_store_energy=480,
+        liveness=100,
+        liveness_max=100,
+        battle_pass=account.BattlePass(level=11, week_exp=9700, week_max_exp=12000, exp=100, exp_limit=1000),
+        as_of_unix_ms=stamp_ms,
+    )
+    return account.AccountSnapshot(region=region, data=data, is_live=is_live, refreshed_at="01:32:35")
+
+
+def test_snapshot_cache_roundtrip(tmp_path):
+    cache_file = str(tmp_path / "account-cache.json")
+    assert account.load_cached_snapshot(account.Region.CHINA, cache_file) is None
+
+    snap = _sample_snapshot(account.Region.CHINA)
+    account.save_cached_snapshot(snap, cache_file)
+    loaded = account.load_cached_snapshot(account.Region.CHINA, cache_file)
+    assert loaded is not None
+    assert loaded.is_live is True
+    assert loaded.refreshed_at == "01:32:35"
+    assert loaded.data == snap.data
+    assert account.load_cached_snapshot(account.Region.GLOBAL, cache_file) is None
+
+    # 另一区服独立保存，不互相覆盖
+    global_snap = _sample_snapshot(account.Region.GLOBAL, name="other")
+    account.save_cached_snapshot(global_snap, cache_file)
+    assert account.load_cached_snapshot(account.Region.CHINA, cache_file).data.name == "silence"
+    assert account.load_cached_snapshot(account.Region.GLOBAL, cache_file).data.name == "other"
+
+    # 损坏文件按无缓存处理
+    with open(cache_file, "w", encoding="utf-8") as handle:
+        handle.write("{broken")
+    assert account.load_cached_snapshot(account.Region.CHINA, cache_file) is None
+
+
+def test_snapshot_for_uses_local_cache_without_launcher(tmp_path, monkeypatch):
+    cache_file = str(tmp_path / "account-cache.json")
+    snap = _sample_snapshot(account.Region.CHINA)
+    account.save_cached_snapshot(snap, cache_file)
+    monkeypatch.setattr(account, "read_candidates", lambda: [])
+
+    loaded = account.snapshot_for(account.Region.CHINA, allow_live=True, cache_file=cache_file)
+    assert loaded is not None
+    assert loaded.data == snap.data
+    assert loaded.is_live is True  # 尚未尝试实时刷新
+
+
+def test_snapshot_for_prefers_newer_source_and_falls_back_offline(tmp_path, monkeypatch):
+    cache_file = str(tmp_path / "account-cache.json")
+    local = _sample_snapshot(account.Region.CHINA, stamp_ms=2_000_000_000_000, is_live=True)
+    account.save_cached_snapshot(local, cache_file)
+    older = account.AccountData(name="old", player_id=1, max_energy=240, as_of_unix_ms=1_000_000_000_000)
+    session = account.LauncherSession(
+        launcher_client_id="C10003", app_id="10003", oauth_code_encoded="abc",
+        cuid="c", player_id="105047899", region="China", cached=older,
+    )
+    monkeypatch.setattr(account, "read_candidates", lambda: [session])
+
+    def _fail(_session):
+        raise account.AccountException("网络不可用")
+
+    monkeypatch.setattr(account, "refresh_session", _fail)
+    loaded = account.snapshot_for(account.Region.CHINA, allow_live=True, cache_file=cache_file)
+    assert loaded is not None
+    assert loaded.data.name == "silence"  # 本地缓存比官方启动器快照新
+    assert loaded.is_live is False  # 缺少会话无法实时刷新，回退为离线缓存状态
+
+
+def test_snapshot_for_saves_live_result(tmp_path, monkeypatch):
+    cache_file = str(tmp_path / "account-cache.json")
+    session = account.LauncherSession(
+        launcher_client_id="C10003", app_id="10003", oauth_code_encoded="abc",
+        cuid="c", player_id="105047899", region="China",
+    )
+    monkeypatch.setattr(account, "read_candidates", lambda: [session])
+    live = _sample_snapshot(account.Region.CHINA, stamp_ms=3_000_000_000_000)
+    monkeypatch.setattr(account, "refresh_session", lambda _s: live)
+
+    result = account.snapshot_for(account.Region.CHINA, allow_live=True, cache_file=cache_file)
+    assert result is live
+    saved = account.load_cached_snapshot(account.Region.CHINA, cache_file)
+    assert saved is not None and saved.is_live is True and saved.data == live.data
