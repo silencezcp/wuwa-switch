@@ -278,10 +278,14 @@ class GachaDialog(QDialog):
                 self._status_error = result.partial
                 if result.partial:
                     QMessageBox.warning(self, "同步未完成", "\n".join(result.warnings[:6]))
+                self._maybe_auto_sync(result.added)
             elif isinstance(result, tuple) and len(result) == 3 and isinstance(result[0], int):
                 received, added, accounts = result
                 self._status_message = "导入完成：读取 {} 条，新增 {} 条，涉及 {} 个账号。".format(
                     received, added, len(accounts))
+            elif hasattr(result, "success") and hasattr(result, "message"):
+                self._status_message = result.message or "云同步完成。"
+                self._status_error = not result.success
             self.update()
 
         def on_fail(message):
@@ -296,6 +300,24 @@ class GachaDialog(QDialog):
         self._worker.done.connect(on_done)
         self._worker.failed.connect(on_fail)
         self._worker.start()
+
+    def _maybe_auto_sync(self, new_records: int) -> None:
+        try:
+            from ..webdav import WebDavSettings, WebDavSync, load_settings
+        except ImportError:
+            return
+        settings = load_settings(self._store.root_dir)
+        if not settings.should_auto_sync(new_records) or not settings.password:
+            return
+        answer = QMessageBox.question(
+            self, "抽卡云同步",
+            "本次新增 {} 条抽卡记录，是否立即同步到 WebDAV？".format(new_records),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._run_async(lambda: WebDavSync(settings, self._store).sync())
 
     def _execute_action(self, index: int) -> None:
         action = ACTION_IDS[index]
@@ -348,7 +370,15 @@ class GachaDialog(QDialog):
             except OSError:
                 subprocess.Popen(["explorer", self._store.root_dir])
         elif action == "webdav":
-            self._status_message = "WebDAV 云同步模块正在复刻中。"
+            try:
+                from .webdav_dialog import WebDavForm
+            except ImportError:
+                self._status_message = "WebDAV 云同步模块加载失败。"
+                self.update()
+                return
+            WebDavForm(self).exec()
+            self.reload_archive()
+            self._status_message = "WebDAV 云同步窗口已关闭。"
             self.update()
 
     # ------------------------------------------------------------------ 交互

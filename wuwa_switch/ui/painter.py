@@ -85,7 +85,11 @@ F_CODE = _font(12, True)
 F_CODE_EXPIRY = _font(10.5)
 
 
-def _col(rgb: RGB, alpha: int = 255) -> QColor:
+def _col(rgb: RGB | QColor, alpha: int = 255) -> QColor:
+    if isinstance(rgb, QColor):
+        color = QColor(rgb)
+        color.setAlpha(max(0, min(255, int(alpha))))
+        return color
     return QColor(int(rgb[0]), int(rgb[1]), int(rgb[2]), max(0, min(255, int(alpha))))
 
 
