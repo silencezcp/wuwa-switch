@@ -220,9 +220,31 @@ try {
         }
         $srcData = Join-Path $out 'data'
         if (Test-Path -LiteralPath $srcData) {
+            # 保留用户现有的启动器偏好（自动启动 / 更新方式 / 配置档位），避免部署覆盖 app.json 后开关被重置
+            $liveAppJson = Join-Path $live 'data\apps\WuWa-Switch\app.json'
+            $savedPrefs = $null
+            if (Test-Path -LiteralPath $liveAppJson) {
+                try {
+                    $oldApp = [IO.File]::ReadAllText($liveAppJson, [Text.Encoding]::UTF8) | ConvertFrom-Json
+                    $savedPrefs = [ordered]@{
+                        auto_start = $oldApp.auto_start
+                        update_method = $oldApp.update_method
+                        current_profile = $oldApp.current_profile
+                    }
+                } catch { $savedPrefs = $null }
+            }
             & robocopy $srcData (Join-Path $live 'data') /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
             if ($LASTEXITCODE -ge 8) { throw "robocopy data failed with exit code $LASTEXITCODE" }
             $global:LASTEXITCODE = 0
+            if ($savedPrefs -and (Test-Path -LiteralPath $liveAppJson)) {
+                try {
+                    $newApp = [IO.File]::ReadAllText($liveAppJson, [Text.Encoding]::UTF8) | ConvertFrom-Json
+                    foreach ($key in $savedPrefs.Keys) {
+                        if ($null -ne $savedPrefs[$key]) { $newApp.$key = $savedPrefs[$key] }
+                    }
+                    [IO.File]::WriteAllText($liveAppJson, ($newApp | ConvertTo-Json -Depth 10), $utf8NoBom)
+                } catch { Write-Host "Warning: failed to preserve app.json preferences: $_" }
+            }
         }
         Write-Host "Deployed to $live"
     }
