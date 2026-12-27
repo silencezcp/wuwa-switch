@@ -193,8 +193,10 @@ try {
     }
     finally { Pop-Location }
 
-    # ---- 导出 launcher exe 与便携包
+    # ---- 导出 launcher exe、自解压 Setup exe 与便携包
     Copy-Item -LiteralPath (Join-Path $out 'WuWa-Switch.exe') -Destination (Join-Path $dist 'WuWa-Switch.exe') -Force
+    & $python tools\make_setup_exe.py
+    if ($LASTEXITCODE -ne 0) { throw 'Self-extracting setup build failed' }
     $zip = Join-Path $dist ("WuWa-Switch-{0}-portable.zip" -f $currentVersion)
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
     Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal

@@ -71,6 +71,7 @@ def read_version() -> str:
 def asset_paths(version: str) -> list[Path]:
     return [
         ROOT / "dist" / "WuWa-Switch.exe",
+        ROOT / "dist" / "WuWa-Switch-Setup.exe",
         ROOT / "dist" / ("WuWa-Switch-" + version + "-portable.zip"),
     ]
 
