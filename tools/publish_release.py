@@ -37,8 +37,23 @@ def multipart(token: str, file_path: Path) -> tuple[bytes, str]:
     return bytes(body), "multipart/form-data; boundary=" + boundary
 
 
-def main() -> int:
+def load_token() -> str:
     token = os.environ.get("GITEE_TOKEN", "").strip()
+    if token:
+        return token
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+                token, _ = winreg.QueryValueEx(key, "GITEE_TOKEN")
+                return str(token).strip()
+        except OSError:
+            pass
+    return ""
+
+
+def main() -> int:
+    token = load_token()
     if not token:
         print("[release] GITEE_TOKEN 未设置，跳过发行版上传。")
         return 0
@@ -47,7 +62,7 @@ def main() -> int:
     encoded_token = urllib.parse.quote(token)
 
     releases = request(API + "/releases?access_token=" + encoded_token)
-    release = next((r for r in releases if r.get("tag_name") == tag), None)
+    release = next((r for r in releases if str(r.get("tag_name", "")).lower() == tag.lower()), None)
     if release is None:
         payload = {
             "access_token": token,
