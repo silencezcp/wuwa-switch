@@ -74,7 +74,7 @@ try {
     # ---- 源码哈希与版本号
     $sourceFiles = @()
     $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'wuwa_switch') -Recurse -File -Filter *.py
-    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'main.py'), (Join-Path $root 'requirements.txt'), (Join-Path $root 'pyappify.yml')
+    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'main.py'), (Join-Path $root 'requirements.txt'), (Join-Path $root 'pyappify.yml'), (Join-Path $root 'tools\slim_package.py')
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\app-icon.png'), (Join-Path $root 'assets\app.ico'), (Join-Path $root 'assets\wuwa-logo.png')
     $hashText = ($sourceFiles | Sort-Object FullName | ForEach-Object {
         $_.FullName.ToLowerInvariant() + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
@@ -136,8 +136,14 @@ try {
     # ---- pyappify 打包（从 Gitee 仓库的版本标签取代码，内置 Python 3.12.10 与依赖）
     if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
-    & $builder -c setup -p release --app-root $root --output-dir $out --setup-version $tag
-    if ($LASTEXITCODE -ne 0) { throw "pyappify-builder failed with exit code $LASTEXITCODE" }
+    $env:PIP_INDEX_URL = 'https://mirrors.aliyun.com/pypi/simple/'
+    try {
+        & $builder -c setup -p release --app-root $root --output-dir $out --setup-version $tag
+        if ($LASTEXITCODE -ne 0) { throw "pyappify-builder failed with exit code $LASTEXITCODE" }
+    }
+    finally {
+        Remove-Item Env:PIP_INDEX_URL -ErrorAction SilentlyContinue
+    }
     $appDir = Join-Path $out 'data\apps\WuWa-Switch'
     if (-not (Test-Path -LiteralPath (Join-Path $appDir 'working\main.py'))) { throw 'packaged app is missing working\main.py' }
 
@@ -148,6 +154,10 @@ try {
         $extraPath = Join-Path $out $extra
         if (Test-Path -LiteralPath $extraPath) { Remove-Item -LiteralPath $extraPath -Recurse -Force }
     }
+
+    # 精简运行时：裁剪未使用的 Qt 模块/标准库，写入内置 pip 镜像与启动器默认配置
+    & $python tools\slim_package.py $out
+    if ($LASTEXITCODE -ne 0) { throw 'Package slimming failed' }
 
     # 打包内置 Python 自检（无窗口）
     Push-Location (Join-Path $appDir 'working')
