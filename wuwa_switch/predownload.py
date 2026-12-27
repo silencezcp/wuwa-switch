@@ -276,6 +276,104 @@ def build_pack_plan(index_cdn: str, predownload_packs: dict[str, PackInfo], regi
     return plan
 
 
+def is_allowed_install_dest(normalized: str, tier: str, version: str) -> bool:
+    """正式安装计划只允许写入当前档位的 Client 子目录，防止跨档位/越界覆盖。"""
+    if not normalized.lower().startswith("client/"):
+        return False
+    segments = normalized[len("client/"):].split("/")
+    if len(segments) < 3:
+        return False
+    saved_resources = segments[0].lower() == "saved" and segments[1].lower() == "resources"
+    if saved_resources and version and segments[2].lower() == version.lower():
+        return True
+    token = tier.upper()
+    suffix_underscore, suffix_dash = "_" + token, "-" + token
+    for i in range(len(segments) - 1):
+        segment = segments[i]
+        if segment.upper() == token:
+            return True
+        if saved_resources and i >= 2 and (segment.lower().endswith(suffix_underscore.lower())
+                                           or segment.lower().endswith(suffix_dash.lower())):
+            return True
+    return False
+
+
+def build_install_plan(index_cdn: str, live_packs: dict[str, PackInfo], region: Region, tier: str,
+                       client_dir: str, force_md5: bool = True, progress=None) -> ResourcePlan:
+    """构建直接把官方正式资源包写入游戏目录的安装计划（更新窗口 Path B）。"""
+    tier = tier.strip().lower()
+    pack = live_packs.get(tier)
+    if pack is None:
+        raise RuntimeError("官方 index.json 中没有 " + tier.upper() + " 分包。")
+    client_dir = os.path.abspath(client_dir)
+    plan = ResourcePlan(region, tier, pack.version, "", client_dir, client_dir, index_cdn,
+                        warning="国际服非 HD 档为实验性档位" if region is Region.GLOBAL and tier != "hd" else "")
+    url = join_url(index_cdn, pack.index_file)
+    if progress:
+        progress("正在读取官方 {} 正式资源清单…".format(tier.upper()))
+    raw = http_bytes(url)
+    if not raw:
+        raise RuntimeError("官方资源清单为空：" + url)
+    if pack.index_file_md5 and hashlib.md5(raw).hexdigest().lower() != pack.index_file_md5.lower():
+        raise RuntimeError("官方资源清单 MD5 不符：" + url)
+    try:
+        root = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise RuntimeError("官方资源清单无法解析：" + str(exc)) from exc
+    base_url = join_url(index_cdn, pack.base_url)
+    items_raw = root.get("resource") or []
+    total = len(items_raw)
+    for i, entry in enumerate(items_raw):
+        if i % 12 == 0 or i + 1 == total:
+            if progress:
+                progress("正在校验游戏目录 {}/{} 项…".format(i + 1, total))
+        if not isinstance(entry, dict):
+            continue
+        dest = str(entry.get("dest") or "")
+        md5 = str(entry.get("md5") or "").lower()
+        try:
+            size = int(entry.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if not dest or not md5 or size <= 0:
+            continue
+        try:
+            dest = normalize_dest(dest)
+        except RuntimeError:
+            continue
+        if not is_allowed_install_dest(dest, tier, pack.version):
+            continue
+        local = os.path.abspath(os.path.join(client_dir, *dest.split("/")))
+        prefix = client_dir.rstrip("\\/") + os.sep
+        if not local.lower().startswith(prefix.lower()):
+            continue
+        item_url = join_url(index_cdn + str(entry.get("fromFolder") or ""), dest) if entry.get("fromFolder") else join_url(base_url, dest)
+        plan.file_count += 1
+        reason = ""
+        if not os.path.isfile(local):
+            reason = "缺失"
+        elif os.path.getsize(local) != size:
+            reason = "大小不符"
+        elif force_md5 and md5_file(local) != md5:
+            reason = "MD5 不符"
+        if reason:
+            plan.items.append(DownloadItem(ManifestEntry(dest, md5, size, str(entry.get("fromFolder") or "")),
+                                           item_url, local, reason))
+            plan.total_bytes += size
+    return plan
+
+
+def md5_file(path: str) -> str:
+    digest = hashlib.md5()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest().lower()
+
+
 def build_plans(options: ManagerOptions, region: Region, tier: str, progress=None) -> tuple[str, list[ResourcePlan], str]:
     client_dir = resolve_client_dir(options, region)
     local_app_id = ""
@@ -294,6 +392,27 @@ def build_plans(options: ManagerOptions, region: Region, tier: str, progress=Non
     plans = [build_pack_plan(cdn, pre_packs, region, name, client_dir, progress) for name in names]
     target_version = plans[0].version if plans else ""
     return client_dir, plans, target_version
+
+
+def write_plan_file(plan: ResourcePlan, path: str) -> None:
+    """写出与官方启动器兼容的预下载计划文件，供更新与回退下载恢复 CDN 地址。"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = {
+        "schema": "wuwa-switch-resource-plan",
+        "region": region_key(plan.region),
+        "tier": plan.tier,
+        "version": plan.version,
+        "fromVersion": plan.from_version,
+        "isPredownload": True,
+        "officialLayout": True,
+        "cdnUrl": plan.cdn_url,
+        "rootDir": plan.root_dir,
+        "createdAt": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "files": [{"dest": item.entry.dest, "size": item.entry.size,
+                   "md5": item.entry.md5, "url": item.url} for item in plan.items],
+    }
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False)
 
 
 def write_marker(plan: ResourcePlan, complete: bool) -> None:
@@ -316,6 +435,7 @@ def write_marker(plan: ResourcePlan, complete: bool) -> None:
 
 
 def mark_predownload_complete(client_dir: str, tier: str, target_version: str) -> bool:
+    """按官方启动器字段标记预下载完成（含固定 UHD 视频包键）。"""
     file = os.path.join(client_dir, "launcherDownload", "launcherDownloadConfig.json")
     if not os.path.isfile(file):
         return False
@@ -329,9 +449,22 @@ def mark_predownload_complete(client_dir: str, tier: str, target_version: str) -
         root["state"] = "download_completed"
         bundles = root.get("bundleStates")
         if isinstance(bundles, dict):
-            for key in bundles:
-                if key.lower() == tier.lower() and isinstance(bundles[key], dict):
-                    bundles[key]["state"] = "download_completed"
+            marked = False
+            for key, bundle in bundles.items():
+                if not (key.lower() == tier.lower() or key.lower() == "uhd"):
+                    continue
+                if isinstance(bundle, dict):
+                    bundle["state"] = "download_completed"
+                    bundle["isPreDownload"] = True
+                    bundle["isPreDownloadComplete"] = True
+                    marked = True
+            if not marked:
+                for bundle in bundles.values():
+                    if isinstance(bundle, dict):
+                        bundle["state"] = "download_completed"
+                        bundle["isPreDownload"] = True
+                        bundle["isPreDownloadComplete"] = True
+                        marked = True
         tmp = file + ".wuwa-pre.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(root, fh, ensure_ascii=False, separators=(",", ":"))

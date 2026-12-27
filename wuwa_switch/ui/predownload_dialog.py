@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import time
@@ -107,11 +106,7 @@ class _DownloadWorker(QThread):
             for plan in plans:
                 if plan.items:
                     pd.write_marker(plan, False)
-                    plan_file = os.path.join(plan.root_dir, "wuwa-switch-plan.json")
-                    os.makedirs(plan.root_dir, exist_ok=True)
-                    with open(plan_file, "w", encoding="utf-8") as fh:
-                        json.dump({"schema": "wuwa-switch-resource-plan", "tier": plan.tier,
-                                   "version": plan.version, "items": len(plan.items)}, fh)
+                    pd.write_plan_file(plan, os.path.join(plan.root_dir, "wuwa-switch-plan.json"))
                     result = pd.execute_plan(
                         plan,
                         lambda done, _t, di, ti, b=base_done, i=base_items: self.progress.emit(

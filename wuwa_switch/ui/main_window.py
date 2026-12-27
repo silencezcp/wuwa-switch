@@ -393,10 +393,11 @@ class MainWindow(QWidget):
             return
         icon = QIcon(self._icon_path) if self._icon_path else self.windowIcon()
         tray = QSystemTrayIcon(icon, self)
-        tray.setToolTip(APP_TITLE)
+        tray.setToolTip("WuWa Switch · 双击恢复 · 右键退出")
         menu = QMenu()
-        menu.addAction("显示主界面").triggered.connect(self._restore_window)
-        menu.addAction("退出").triggered.connect(self._quit_app)
+        menu.addAction("恢复主界面").triggered.connect(self._restore_window)
+        menu.addSeparator()
+        menu.addAction("退出 WuWa Switch").triggered.connect(self._quit_app)
         tray.setContextMenu(menu)
         tray.activated.connect(self._on_tray_activated)
         tray.show()
@@ -410,6 +411,10 @@ class MainWindow(QWidget):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        for attr in ("_predownload_dialog", "_game_update_dialog"):
+            dialog = getattr(self, attr, None)
+            if dialog is not None and not dialog.isVisible() and getattr(dialog, "_working", False):
+                dialog.show()
 
     def _quit_app(self) -> None:
         self._allow_close = True
@@ -1603,6 +1608,10 @@ class MainWindow(QWidget):
     def closeEvent(self, event):  # noqa: N802
         if not self._allow_close and self._tray is not None and self._tray.isVisible():
             event.ignore()
+            for attr in ("_predownload_dialog", "_game_update_dialog"):
+                dialog = getattr(self, attr, None)
+                if dialog is not None and dialog.isVisible():
+                    dialog.hide()
             self.hide()
             return
         if self._tray is not None:
@@ -1649,6 +1658,9 @@ class MainWindow(QWidget):
     def _on_primary(self) -> None:
         status = self._status
         if status is None:
+            return
+        if self._build_presentation().update_mode:
+            self._on_game_update()
             return
         self._busy = True
         self._busy_text = "正在处理…"
@@ -1707,6 +1719,24 @@ class MainWindow(QWidget):
             return self._manager.inspect(False)
 
         self._run_bg(work, lambda s: (setattr(self, "_status", s), self.update(), self._flash("已请求启动官方启动器")), self._show_error)
+
+    def _on_game_update(self) -> None:
+        try:
+            from .gameupdate_dialog import GameUpdateDialog
+        except ImportError as exc:
+            self._show_error("无法打开更新窗口：" + str(exc))
+            return
+        dialog = getattr(self, "_game_update_dialog", None)
+        if dialog is not None and dialog.isVisible():
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        dialog = GameUpdateDialog(self._manager.options, self._selected,
+                                  self._get_launch_tier(self._selected), self)
+        self._game_update_dialog = dialog
+        dialog.finished.connect(lambda _code: (self._refresh(True), self._start_update_check()))
+        dialog.show()
+        dialog.start()
 
     def _on_predownload(self) -> None:
         try:

@@ -184,7 +184,7 @@ def local_app_id(client_dir: str) -> str:
 
 
 def official_predownload_root(client_dir: str) -> str:
-    return os.path.join(client_dir, "launcherDownload", "predownload")
+    return os.path.join(client_dir, "launcherDownload")
 
 
 def bundle_packs(client_dir: str, tier: str) -> list[str]:
