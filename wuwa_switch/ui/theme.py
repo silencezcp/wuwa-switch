@@ -48,6 +48,42 @@ QMenu::item:disabled { color: #6f88a3; }
 QMenu::separator { height: 1px; background: rgba(130, 170, 210, 0.25); margin: 4px 8px; }
 QMessageBox, QInputDialog { background: #0d1a2a; }
 QMessageBox QLabel, QInputDialog QLabel { background: transparent; color: #e8f1fb; }
+QAbstractItemView, QTreeView, QListView, QTableView, QColumnView {
+    background: #102033;
+    alternate-background-color: #14263c;
+    border: 1px solid rgba(130, 165, 200, 0.30);
+    color: #e8f1fb;
+    selection-background-color: #1f4d76;
+    selection-color: #ffffff;
+}
+QHeaderView::section {
+    background: #172b43;
+    color: #dce9f7;
+    border: 1px solid rgba(130, 165, 200, 0.22);
+    padding: 4px 8px;
+}
+QTextEdit, QPlainTextEdit, QTextBrowser {
+    background: #102033;
+    border: 1px solid rgba(130, 165, 200, 0.30);
+    border-radius: 8px;
+    color: #e8f1fb;
+    selection-background-color: #2e7fb8;
+}
+QCheckBox, QRadioButton { background: transparent; color: #e8f1fb; spacing: 6px; }
+QCheckBox::indicator, QRadioButton::indicator {
+    background: #14263c;
+    border: 1px solid rgba(140, 175, 210, 0.55);
+    border-radius: 3px;
+    width: 14px;
+    height: 14px;
+}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked { background: #45d6ff; border-color: #45d6ff; }
+QScrollBar:vertical { background: #0d1a2a; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #2b4562; border-radius: 5px; min-height: 24px; }
+QScrollBar:horizontal { background: #0d1a2a; height: 10px; margin: 0; }
+QScrollBar::handle:horizontal { background: #2b4562; border-radius: 5px; min-width: 24px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QToolTip { background: #14253a; color: #e8f1fb; border: 1px solid rgba(120, 160, 200, 0.35); padding: 4px 8px; }
 #root {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 #07111d, stop:0.5 #0b1828, stop:1 #0f2136);
