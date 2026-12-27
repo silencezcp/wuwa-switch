@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import random
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -158,6 +159,80 @@ class _Worker(QObject):
     err = Signal(str)
 
 
+def _hover_fx(p: QPainter, rect: QRectF, radius: float, accent: RGB, hover: float) -> None:
+    """自绘按钮统一的 hover 外发光、整体提亮与顶部高光反馈。"""
+    if hover <= 0.01:
+        return
+    p.save()
+    halo = _rect(rect.x() - 16, rect.y() - 16, rect.width() + 32, rect.height() + 32)
+    p.setClipPath(_round_path(halo, radius + 16))
+    _glow(p, rect.center().x(), rect.center().y(), max(rect.width(), rect.height()) * 0.68,
+          accent, hover * 34)
+    p.setClipPath(_round_path(rect, radius))
+    p.fillRect(rect, _col(TEXT, int(hover * 26)))
+    sheen = _rect(rect.x(), rect.y(), rect.width(), rect.height() * 0.46)
+    p.fillRect(sheen, _grad(sheen, TEXT, TEXT, 90, int(hover * 48), 0))
+    p.restore()
+
+
+def _minimize_launcher_window() -> bool:
+    """把 pyappify 启动器窗口最小化到后台，不影响本客户端窗口。
+
+    仅匹配可执行文件名为 WuWa-Switch.exe 且不属于当前进程的可见顶层窗口。
+    返回是否成功最小化了一个窗口。
+    """
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+        ]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        current_pid = os.getpid()
+        found = False
+
+        def _visit(hwnd, _lparam):
+            nonlocal found
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if not pid.value or pid.value == current_pid:
+                return True
+            handle = kernel32.OpenProcess(0x1000, False, pid.value)
+            if not handle:
+                return True
+            try:
+                name = ctypes.create_unicode_buffer(260)
+                size = wintypes.DWORD(260)
+                if not kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+                    return True
+                if os.path.basename(name.value).lower() != "wuwa-switch.exe":
+                    return True
+            finally:
+                kernel32.CloseHandle(handle)
+            user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+            found = True
+            return False
+
+        user32.EnumWindows(enum_proc(_visit), 0)
+        return found
+    except Exception:  # noqa: BLE001
+        return False
+
+
 # --------------------------------------------------------------------------- 主窗口
 class MainWindow(QWidget):
     def __init__(self, manager: Manager | None = None, initial_sizes: bool = True):
@@ -221,6 +296,7 @@ class MainWindow(QWidget):
         self._account_refresh_hover_anim = 0.0
         self._copied_redeem = -1
         self._copied_redeem_until = 0.0
+        self._hover_hint = ""
         self._launch_tiers: dict[Region, str] = {}
         self._integrity: dict[tuple[Region, str], TierReport] = {}
         self._redeems: dict[Region, RedeemEntry] = {}
@@ -268,6 +344,14 @@ class MainWindow(QWidget):
         self._anim.setInterval(33)
         self._anim.timeout.connect(self._tick)
         self._anim.start()
+
+        # pyappify 启动器窗口在客户端启动阶段自动最小化到后台（避免遮挡主界面）
+        self._launcher_bg_tries = 0
+        self._launcher_bg_hits = 0
+        self._launcher_bg = QTimer(self)
+        self._launcher_bg.setInterval(350)
+        self._launcher_bg.timeout.connect(self._background_launcher)
+        self._launcher_bg.start()
 
         self._poll = QTimer(self)
         self._poll.setInterval(2000)
@@ -627,6 +711,13 @@ class MainWindow(QWidget):
         return p
 
     # ------------------------------------------------------------------ 动画与刷新
+    def _background_launcher(self) -> None:
+        self._launcher_bg_tries += 1
+        if _minimize_launcher_window():
+            self._launcher_bg_hits += 1
+        if self._launcher_bg_tries >= 40 or self._launcher_bg_hits >= 4:
+            self._launcher_bg.stop()
+
     def _tick(self) -> None:
         self._now = time.monotonic() - self._t0
         step = 0.24
@@ -849,7 +940,7 @@ class MainWindow(QWidget):
         top = _mix((24, 31, 51), (36, 52, 58), 0.35 + hover * 0.45)
         bottom = _mix((16, 23, 40), (24, 36, 44), 0.25 + hover * 0.4)
         _fill_round(p, r, 18, _grad(r, top, bottom, 90))
-        _stroke_round(p, r, 18, _col(accent, int(95 + hover * 110)), 1.15)
+        _stroke_round(p, r, 18, _col(accent, int(95 + hover * 155)), 1.15 + hover * 0.8)
         cx, cy = r.center().x(), r.center().y() + 0.5
         glyph = _col(_mix(accent, TEXT, 0.2 + hover * 0.45))
         pen = QPen(glyph, 1.6)
@@ -864,6 +955,7 @@ class MainWindow(QWidget):
         if self._cards_hidden:
             p.setPen(pen)
             p.drawLine(QPointF(cx - 9, cy + 7.5), QPointF(cx + 9, cy - 7.5))
+        _hover_fx(p, r, 18, accent, hover)
 
     def _draw_gacha_button(self, p: QPainter) -> None:
         r = self._gacha_rect()
@@ -871,7 +963,7 @@ class MainWindow(QWidget):
         top = _mix((24, 31, 51), (54, 47, 50), 0.35 + hover * 0.4)
         bottom = _mix((16, 23, 40), (39, 37, 48), 0.25 + hover * 0.4)
         _fill_round(p, r, 18, _grad(r, top, bottom, 90))
-        _stroke_round(p, r, 18, _col(CN_B, int(92 + hover * 112)), 1.05)
+        _stroke_round(p, r, 18, _col(CN_B, int(92 + hover * 155)), 1.05 + hover * 0.8)
         cx, cy = r.x() + 20, r.center().y() + 1
         star = QPainterPath()
         points = [
@@ -885,7 +977,8 @@ class MainWindow(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(_col(_mix(CN_B, TEXT, hover * 0.35)))
         p.drawPath(star)
-        _text(p, r.x() + 35, r.y() + 8.2, "抽卡档案", F_SMALL_BUTTON, _mix(CN_B, TEXT, hover * 0.55))
+        _text(p, r.x() + 35, r.y() + 8.2, "抽卡档案", F_SMALL_BUTTON, _mix(CN_B, TEXT, hover * 0.85))
+        _hover_fx(p, r, 18, CN_B, hover)
 
     def _draw_cleanup_button(self, p: QPainter) -> None:
         r = self._cleanup_rect()
@@ -894,7 +987,7 @@ class MainWindow(QWidget):
         top = _mix((24, 31, 51), (54, 44, 40), 0.35 + hover * 0.45)
         bottom = _mix((16, 23, 40), (38, 31, 34), 0.25 + hover * 0.4)
         _fill_round(p, r, 18, _grad(r, top, bottom, 90))
-        _stroke_round(p, r, 18, _col(accent, int(86 + hover * 110)), 1.05)
+        _stroke_round(p, r, 18, _col(accent, int(86 + hover * 155)), 1.05 + hover * 0.8)
         cx, cy = r.x() + 19, r.center().y() + 1
         glyph = _col(_mix(accent, TEXT, hover * 0.4))
         pen = QPen(glyph, 1.45)
@@ -908,7 +1001,8 @@ class MainWindow(QWidget):
         ]
         for x1, y1, x2, y2 in lines:
             p.drawLine(QPointF(cx + x1, cy + y1), QPointF(cx + x2, cy + y2))
-        _text(p, r.x() + 34, r.y() + 8.2, "清理资源", F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.55))
+        _text(p, r.x() + 34, r.y() + 8.2, "清理资源", F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.85))
+        _hover_fx(p, r, 18, accent, hover)
 
     def _draw_settings_button(self, p: QPainter) -> None:
         r = self._settings_rect()
@@ -917,7 +1011,7 @@ class MainWindow(QWidget):
         top = _mix((24, 31, 51), (37, 48, 70), 0.35 + hover * 0.45)
         bottom = _mix((16, 23, 40), (25, 35, 54), 0.25 + hover * 0.4)
         _fill_round(p, r, 18, _grad(r, top, bottom, 90))
-        _stroke_round(p, r, 18, _col(accent, int(84 + hover * 110)), 1.05)
+        _stroke_round(p, r, 18, _col(accent, int(84 + hover * 155)), 1.05 + hover * 0.8)
         cx, cy = r.x() + 19, r.center().y() + 0.5
         pen = QPen(_col(_mix(accent, TEXT, hover * 0.4)), 1.45)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -928,7 +1022,8 @@ class MainWindow(QWidget):
             a = i * math.pi / 4.0
             p.drawLine(QPointF(cx + math.cos(a) * 5.0, cy + math.sin(a) * 5.0),
                        QPointF(cx + math.cos(a) * 7.0, cy + math.sin(a) * 7.0))
-        _text(p, r.x() + 34, r.y() + 8.2, "设置", F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.55))
+        _text(p, r.x() + 34, r.y() + 8.2, "设置", F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.85))
+        _hover_fx(p, r, 18, accent, hover)
 
     def _draw_window_button(self, p: QPainter, rect: QRectF, close: bool, hover: float) -> None:
         if hover > 0.01:
@@ -946,6 +1041,7 @@ class MainWindow(QWidget):
             p.drawLine(QPointF(cx + 5.2, cy - 5.2), QPointF(cx - 5.2, cy + 5.2))
         else:
             p.drawLine(QPointF(cx - 5.4, cy + 0.5), QPointF(cx + 5.4, cy + 0.5))
+        _hover_fx(p, rect, 11, DANGER if close else GL_B, hover)
 
     # ------------------------------------------------------------------ 实时账号条
     def _draw_home_account_strip(self, p: QPainter, now: float) -> None:
@@ -1051,7 +1147,8 @@ class MainWindow(QWidget):
         hover = self._account_refresh_hover_anim
         _fill_round(p, r, 23, _grad(r, _mix((24, 34, 54), accent, 0.12 + hover * 0.19), (17, 27, 44), 90))
         _stroke_round(p, r, 23,
-                      _col(_mix(accent, TEXT, hover * 0.25), 70 if self._account_busy else int(122 + hover * 100)), 1.15)
+                      _col(_mix(accent, TEXT, hover * 0.4), 70 if self._account_busy else int(122 + hover * 130)),
+                      1.15 + hover * 0.8)
         cx, cy = r.center().x(), r.center().y()
         pen = QPen(_col(_mix(accent, TEXT, 0.24 + hover * 0.25)), 1.9)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -1067,7 +1164,9 @@ class MainWindow(QWidget):
             p.drawLine(QPointF(px - 5.5, py - 0.8), QPointF(px, py + 0.2))
             p.drawLine(QPointF(px, py + 0.2), QPointF(px + 0.6, py - 5.4))
         _text_center(p, _rect(r.x() - 2, r.bottom() + 2, r.width() + 4, 17),
-                     "刷新中" if self._account_busy else "刷新", F_BADGE, MUTED)
+                     "刷新中" if self._account_busy else "刷新", F_BADGE,
+                     _mix(MUTED, TEXT, hover * 0.6))
+        _hover_fx(p, r, 23, accent, hover)
 
     # ------------------------------------------------------------------ 服务器卡片
     def _draw_card(self, p: QPainter, region: Region, rect: QRectF, now: float) -> None:
@@ -1143,7 +1242,11 @@ class MainWindow(QWidget):
             p.drawPath(path)
         else:
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(_col(_mix((38, 48, 72), a1, hover * 0.58)), 1.15 + hover * 0.35))
+            p.setPen(QPen(_col(_mix((38, 48, 72), a1, hover * 0.85)), 1.15 + hover * 1.15))
+            p.drawPath(path)
+        if hover > 0.01:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(_col(a1, int(hover * 46)), 8))
             p.drawPath(path)
 
     def _draw_emblem(self, p: QPainter, cx: float, cy: float, a1: RGB, a2: RGB,
@@ -1207,10 +1310,10 @@ class MainWindow(QWidget):
         top = _mix((22, 29, 47), (38, 46, 66), 0.65 if hover else 0.28)
         bottom = _mix((14, 20, 34), (25, 31, 48), 0.55 if hover else 0.2)
         _fill_round(p, r, 12, _grad(r, top, bottom, 90))
-        _stroke_round(p, r, 12, _col(pill_accent, 175 if hover else 105), 1.0)
+        _stroke_round(p, r, 12, _col(pill_accent, 235 if hover else 105), 1.0 + (0.9 if hover else 0.0))
         label = ("已复制 " if copied else "兑换码 ") + entry.code
         sub = "已复制到剪贴板 · 游戏内粘贴兑换" if copied else entry.expires_text
-        _text(p, r.x() + 11, r.y() + 5.5, label, F_CODE, _mix(pill_accent, TEXT, 0.55))
+        _text(p, r.x() + 11, r.y() + 5.5, label, F_CODE, _mix(pill_accent, TEXT, 0.85 if hover else 0.55))
         _text(p, r.x() + 11, r.y() + 23.5, sub, F_CODE_EXPIRY, AMBER if entry.expired else TEXT_SOFT)
         ix, iy = r.right() - 19, r.y() + 13
         pen = QPen(_col(pill_accent, 235 if hover else 165), 1.3)
@@ -1218,6 +1321,8 @@ class MainWindow(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(QRectF(ix - 5.5, iy - 5.5, 8, 8))
         p.drawRect(QRectF(ix - 2.5, iy - 2.5, 8, 8))
+        if hover:
+            _hover_fx(p, r, 12, pill_accent, 1.0)
 
     @staticmethod
     def _draw_stat(p: QPainter, x: float, y: float, label: str, value: str, accent: RGB, selected: bool) -> None:
@@ -1300,18 +1405,20 @@ class MainWindow(QWidget):
                     p.drawLine(QPointF(tx - 2.6, ty + 0.1), QPointF(tx - 0.8, ty + 1.9))
                     p.drawLine(QPointF(tx - 0.8, ty + 1.9), QPointF(tx + 2.7, ty - 2.1))
             elif available:
-                c = _mix((22, 31, 51), a1, 0.10 + hover * 0.14)
-                _fill_round(p, r, 9, _col(c, int(210 + hover * 35)))
-                _stroke_round(p, r, 9, _col(a1, int(105 + hover * 120)), 1.0)
-                _text_center(p, r, tier.upper(), F_BADGE, _mix(a1, TEXT, 0.2 + hover * 0.3))
+                c = _mix((22, 31, 51), a1, 0.10 + hover * 0.24)
+                _fill_round(p, r, 9, _col(c, int(210 + hover * 45)))
+                _stroke_round(p, r, 9, _col(a1, int(105 + hover * 150)), 1.0 + hover * 0.8)
+                _text_center(p, r, tier.upper(), F_BADGE, _mix(a1, TEXT, 0.2 + hover * 0.65))
             else:
-                _fill_round(p, r, 9, QColor(18, 25, 42))
-                border = _col(AMBER, int(120 + hover * 110)) if incomplete else _col(_mix((48, 59, 83), AMBER, hover * 0.35))
-                _stroke_round(p, r, 9, border, 1.0)
+                c = _mix((18, 25, 42), (40, 36, 42), hover * 0.6)
+                _fill_round(p, r, 9, _col(c))
+                border = _col(AMBER, int(120 + hover * 135)) if incomplete else _col(_mix((48, 59, 83), AMBER, hover * 0.65))
+                _stroke_round(p, r, 9, border, 1.0 + hover * 0.8)
                 _text_center(p, r, tier.upper(), F_BADGE,
-                             (150, 166, 190) if hover > 0.1 else (83, 99, 127))
+                             _mix((150, 166, 190), TEXT, hover) if hover > 0.1 else (83, 99, 127))
                 if incomplete:
                     _text(p, r.right() - 10, r.y() + 4.5, "!", F_BADGE, AMBER)
+            _hover_fx(p, r, 9, a1 if available else (AMBER if incomplete else GL_B), hover)
 
     # ------------------------------------------------------------------ 底部区域
     def _draw_status_panel(self, p: QPainter, pres: Presentation, now: float) -> None:
@@ -1340,21 +1447,24 @@ class MainWindow(QWidget):
         press = self._button_press if self._press_button else 0.0
         if enabled:
             _glow(p, rect.center().x(), rect.center().y() + 8, 218, pres.accent,
-                  45 + hover * 35 + 7 * math.sin(now * 2.0))
-        draw_rect = _rect(rect.x(), rect.y() + press * 1.6, rect.width(), rect.height())
+                  45 + hover * 65 + 7 * math.sin(now * 2.0))
+        draw_rect = _rect(rect.x(), rect.y() - hover * 1.5 + press * 3.0, rect.width(), rect.height())
         path = _round_path(draw_rect, 19)
         if enabled:
-            c1 = _mix(pres.button_a, TEXT, hover * 0.14)
-            c2 = _mix(pres.button_b, TEXT, hover * 0.10)
+            c1 = _mix(pres.button_a, TEXT, hover * 0.28)
+            c2 = _mix(pres.button_b, TEXT, hover * 0.20)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(_grad(draw_rect, c1, c2, 12))
             p.drawPath(path)
             p.save()
             p.setClipPath(path)
             gloss = _rect(draw_rect.x(), draw_rect.y(), draw_rect.width(), draw_rect.height() * 0.52)
-            p.fillRect(gloss, _grad(gloss, TEXT, TEXT, 90, 52, 0))
+            p.fillRect(gloss, _grad(gloss, TEXT, TEXT, 90, 52 + int(hover * 36), 0))
             p.restore()
+            if hover > 0.01:
+                _stroke_round(p, draw_rect, 19, _col(TEXT, int(hover * 155)), 1.5)
             _text_center(p, draw_rect, pres.button_text, F_BUTTON, (15, 22, 36))
+            _hover_fx(p, draw_rect, 19, pres.accent, hover)
         else:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(_grad(draw_rect, (25, 33, 53), (18, 25, 42), 90))
@@ -1372,14 +1482,15 @@ class MainWindow(QWidget):
         hover = self._predownload_hover if enabled else 0.0
         press = self._predownload_press if self._press_predownload else 0.0
         r = PREDownload_RECT
-        cx, cy = r.center().x(), r.center().y() + press * 1.6
-        radius = 27.0
-        _glow(p, cx, cy, radius + 16, pres.accent, 34 + hover * 28)
-        top = _mix((24, 32, 53), pres.button_a, 0.18 + hover * 0.14)
-        bottom = _mix((17, 24, 42), pres.button_b, 0.12 + hover * 0.1)
+        cx, cy = r.center().x(), r.center().y() - hover * 1.2 + press * 2.8
+        radius = 27.0 + hover * 1.8
+        _glow(p, cx, cy, radius + 18, pres.accent, 34 + hover * 52)
+        top = _mix((24, 32, 53), pres.button_a, 0.18 + hover * 0.26)
+        bottom = _mix((17, 24, 42), pres.button_b, 0.12 + hover * 0.18)
         circle = _rect(cx - radius, cy - radius, radius * 2, radius * 2)
         _fill_round(p, circle, radius, _grad(circle, top, bottom, 90))
-        _stroke_round(p, circle, radius, _col(_mix(pres.button_a, TEXT, hover * 0.2), int(150 + hover * 80)), 1.4)
+        _stroke_round(p, circle, radius,
+                      _col(_mix(pres.button_a, TEXT, hover * 0.35), int(150 + hover * 105)), 1.4 + hover * 0.8)
         icon_color = _mix(pres.button_a, TEXT, 0.5 + hover * 0.25) if enabled else (104, 119, 146)
         pen = QPen(_col(icon_color), 2.6)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -1403,6 +1514,7 @@ class MainWindow(QWidget):
             p.setPen(tick)
             p.drawLine(QPointF(bx - 4.5, by), QPointF(bx - 1, by + 3.6))
             p.drawLine(QPointF(bx - 1, by + 3.6), QPointF(bx + 5, by - 3.6))
+        _hover_fx(p, circle, radius, pres.accent, hover)
 
     def _draw_launcher_button(self, p: QPainter) -> None:
         r = LAUNCHER_RECT
@@ -1412,7 +1524,7 @@ class MainWindow(QWidget):
         top = _mix((24, 31, 51), (70, 42, 50) if running else (36, 58, 50), 0.35 + hover * 0.45)
         bottom = _mix((16, 23, 40), (48, 30, 38) if running else (24, 40, 36), 0.25 + hover * 0.4)
         _fill_round(p, r, r.height() / 2, _grad(r, top, bottom, 90))
-        _stroke_round(p, r, r.height() / 2, _col(accent, int(92 + hover * 112)), 1.05)
+        _stroke_round(p, r, r.height() / 2, _col(accent, int(92 + hover * 158)), 1.05 + hover * 0.85)
         cx, cy = r.x() + 23, r.center().y() + 1
         glyph = _col(_mix(accent, TEXT, hover * 0.35))
         p.setPen(Qt.PenStyle.NoPen)
@@ -1423,7 +1535,8 @@ class MainWindow(QWidget):
             poly = [QPointF(cx - 5, cy - 6.5), QPointF(cx - 5, cy + 6.5), QPointF(cx + 6.5, cy)]
             p.drawPolygon(poly)
         _text(p, r.x() + 42, r.y() + 17.2, "关闭启动器" if running else "启动启动器",
-              F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.5))
+              F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.75))
+        _hover_fx(p, r, r.height() / 2, accent, hover)
 
     def _draw_footer(self, p: QPainter) -> None:
         dot_color = SUCCESS if self._update_badge else AMBER
@@ -1431,13 +1544,18 @@ class MainWindow(QWidget):
         p.setBrush(QColor(*dot_color, 220 if self._update_badge else 156))
         p.drawEllipse(QPointF(47.5, 738.5), 2.5, 2.5)
         showing_notice = bool(self._notice) and self._now < self._notice_until
-        footer = self._notice if showing_notice else (
-            self._update_hint or "启动即自动核对官方版本  ·  更新由本软件完成"
-        )
+        hint = getattr(self, "_hover_hint", "")
+        if showing_notice:
+            footer = self._notice
+        elif hint:
+            footer = hint
+        else:
+            footer = self._update_hint or "启动即自动核对官方版本  ·  更新由本软件完成"
         footer = _elide(p, footer, F_FOOTER, 900)
         footer_color = (
             _mix(SUCCESS, TEXT_SOFT, 0.25) if showing_notice and not getattr(self, "_notice_error", False)
-            else (DANGER if showing_notice else (_mix(SUCCESS, TEXT_SOFT, 0.35) if self._update_badge else MUTED))
+            else (DANGER if showing_notice else (TEXT_SOFT if hint else
+                  (_mix(SUCCESS, TEXT_SOFT, 0.35) if self._update_badge else MUTED)))
         )
         _text(p, 58, 730, footer, F_FOOTER, footer_color)
         _text_right(p, BASE_W - 44, 730, "←  →  选择      Enter  启动      F5  刷新状态与账号", F_FOOTER, MUTED)
@@ -1513,12 +1631,23 @@ class MainWindow(QWidget):
             self._press_button = False
         if not self._hover_predownload:
             self._press_predownload = False
-        interactive = (
-            self._hover_button or self._hover_predownload or self._hover_gacha or self._hover_launcher
-            or self._hover_settings or self._hover_cleanup or self._hover_pure or self._hover_redeem >= 0
-            or self._hover_account_refresh or self._hover_tier >= 0 or self._hover_card >= 0
-            or self._hover_close or self._hover_min
+        hints = (
+            (self._hover_button, "点击启动所选服务器（按当前启动档位直启）"),
+            (self._hover_predownload, "点击检查并预下载官方更新资源"),
+            (self._hover_launcher, "点击启动 / 关闭所选服务器的官方启动器"),
+            (self._hover_redeem >= 0, "点击复制当前有效兑换码"),
+            (self._hover_tier >= 0, "点击切换该画质档位的直启参数"),
+            (self._hover_gacha, "查看抽卡档案与统计"),
+            (self._hover_cleanup, "清理资源缓存与冗余文件"),
+            (self._hover_settings, "打开软件设置"),
+            (self._hover_account_refresh, "刷新官方启动器实时账号数据"),
+            (self._hover_pure, "切换纯净模式（隐藏 / 显示服务器卡片）"),
+            (self._hover_close, "隐藏到系统托盘"),
+            (self._hover_min, "最小化窗口"),
+            (self._hover_card >= 0, "点击选择" + display_name(Region.CHINA if self._hover_card == 0 else Region.GLOBAL)),
         )
+        self._hover_hint = next((text for active, text in hints if active), "")
+        interactive = bool(self._hover_hint)
         if interactive:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif pos.y() < 104:
@@ -1530,13 +1659,18 @@ class MainWindow(QWidget):
             self.move(event.globalPosition().toPoint() - self._drag_offset)
         event.accept()
 
-    def mouseLeaveEvent(self, event):  # noqa: N802
+    def leaveEvent(self, event):  # noqa: N802
         self._hover_card = -1
         self._hover_redeem = -1
         self._hover_tier = -1
         self._hover_button = self._hover_predownload = False
+        self._hover_gacha = self._hover_settings = self._hover_cleanup = False
+        self._hover_launcher = self._hover_pure = self._hover_account_refresh = False
+        self._hover_close = self._hover_min = False
         self._press_button = self._press_predownload = False
-        super().mouseLeaveEvent(event)
+        self._hover_hint = ""
+        self.unsetCursor()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event):  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton:
