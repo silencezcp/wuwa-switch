@@ -1,52 +1,319 @@
-"""主窗口：双服卡片、状态面板与启动/关闭动作。"""
+"""主窗口：按原版 C# GDI+ 界面的 1280x760 设计坐标用 QPainter 完整复刻。"""
 
 from __future__ import annotations
 
+import math
 import os
+import random
 import threading
+import time
+from dataclasses import dataclass, field
 
-from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QClipboard,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
     QApplication,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QMessageBox,
-    QPushButton,
-    QSizePolicy,
-    QSystemTrayIcon,
     QMenu,
-    QVBoxLayout,
+    QMessageBox,
+    QSystemTrayIcon,
     QWidget,
 )
 
-from .. import APP_TITLE, __version__
-from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo, SwitchException
-from ..region import Region, display_name, region_key
-from ..settings import AppSettings, AppSettingsStore, SettingsApplier, detect_client_beside_launcher
+from .. import APP_TITLE
+from ..account import AccountData, AccountSnapshot, snapshot_for
+from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo
+from ..region import Region, display_name, parse_region, region_key
+from ..settings import AppSettings, AppSettingsStore, SettingsApplier
 from .settings_dialog import SettingsDialog
-from .theme import DANGER_COLOR, app_icon_path, app_qss
+from .theme import app_icon_path
+
+# --------------------------------------------------------------------------- 设计坐标与调色板
+BASE_W = 1280.0
+BASE_H = 760.0
+
+RGB = tuple[int, int, int]
+BG_TOP: RGB = (11, 15, 29)
+BG_BOTTOM: RGB = (6, 9, 19)
+TEXT: RGB = (242, 246, 253)
+TEXT_SOFT: RGB = (184, 195, 216)
+MUTED: RGB = (135, 148, 172)
+FAINT: RGB = (78, 92, 119)
+AMBER: RGB = (255, 188, 112)
+SUCCESS: RGB = (102, 230, 174)
+DANGER: RGB = (245, 112, 112)
+CN_A: RGB = (255, 132, 112)
+CN_B: RGB = (255, 190, 118)
+GL_A: RGB = (69, 220, 207)
+GL_B: RGB = (100, 166, 255)
+
+TIER_NAMES = ("uhd", "hd", "sd")
+
+CN_RECT = QRectF(44, 268, 584, 336)
+GL_RECT = QRectF(652, 268, 584, 336)
+PREDownload_RECT = QRectF(780, 624, 76, 74)
+PRIMARY_RECT = QRectF(996, 624, 240, 74)
+LAUNCHER_RECT = QRectF(866, 634, 120, 54)
+STATUS_RECT = QRectF(44, 624, 726, 74)
+HOME_ACCOUNT_RECT = QRectF(44, 88, 1192, 116)
+HOME_REFRESH_RECT = QRectF(1168, 124, 46, 46)
+CLOSE_RECT = QRectF(1224, 25, 40, 40)
+MIN_RECT = QRectF(1180, 25, 40, 40)
+PURE_RECT = QRectF(1132, 27, 36, 36)
+HEADER_RIGHT_EDGE = 1124.0
+HEADER_PILL_GAP = 8.0
+HEADER_BUTTON_GAP = 8.0
+
+_FONT_CACHE: dict[tuple[int, bool, str], QFont] = {}
 
 
-def _restyle(widget: QWidget) -> None:
-    widget.style().unpolish(widget)
-    widget.style().polish(widget)
-    widget.update()
+def _font(size: float, bold: bool = False, family: str = "Microsoft YaHei UI") -> QFont:
+    key = (int(round(size)), bold, family)
+    if key not in _FONT_CACHE:
+        font = QFont(family)
+        font.setPixelSize(key[0])
+        font.setBold(bold)
+        _FONT_CACHE[key] = font
+    return _FONT_CACHE[key]
+
+
+F_BRAND = _font(23, True)
+F_MICRO = _font(9, False, "Bahnschrift")
+F_SECTION = _font(22, True)
+F_HINT = _font(13)
+F_LOCALE = _font(11.5, True)
+F_CARD_TITLE = _font(46, True)
+F_CARD_SUB = _font(14)
+F_BADGE = _font(11, True)
+F_STAT_LABEL = _font(12)
+F_STAT_VALUE = _font(21, True)
+F_INDICATOR = _font(12)
+F_STATUS_TITLE = _font(15, True)
+F_STATUS_DETAIL = _font(12.2)
+F_BUTTON = _font(17, True)
+F_SMALL_BUTTON = _font(13.5, True)
+F_FOOTER = _font(11)
+F_CODE = _font(12, True)
+F_CODE_EXPIRY = _font(10.5)
+
+
+def _col(rgb: RGB, alpha: int = 255) -> QColor:
+    return QColor(int(rgb[0]), int(rgb[1]), int(rgb[2]), max(0, min(255, int(alpha))))
+
+
+def _mix(c1: RGB, c2: RGB, t: float) -> RGB:
+    t = max(0.0, min(1.0, t))
+    return (
+        int(round(c1[0] + (c2[0] - c1[0]) * t)),
+        int(round(c1[1] + (c2[1] - c1[1]) * t)),
+        int(round(c1[2] + (c2[2] - c1[2]) * t)),
+    )
+
+
+def _rect(x: float, y: float, w: float, h: float) -> QRectF:
+    return QRectF(x, y, w, h)
+
+
+def _round_path(rect: QRectF, radius: float) -> QPainterPath:
+    path = QPainterPath()
+    r = min(radius, rect.width() / 2.0, rect.height() / 2.0)
+    if r <= 0.01:
+        path.addRect(rect)
+        return path
+    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    path.moveTo(x + r, y)
+    path.lineTo(x + w - r, y)
+    path.quadTo(x + w, y, x + w, y + r)
+    path.lineTo(x + w, y + h - r)
+    path.quadTo(x + w, y + h, x + w - r, y + h)
+    path.lineTo(x + r, y + h)
+    path.quadTo(x, y + h, x, y + h - r)
+    path.lineTo(x, y + r)
+    path.quadTo(x, y, x + r, y)
+    path.closeSubpath()
+    return path
+
+
+def _grad(rect: QRectF, c1: RGB, c2: RGB, angle: float, a1: int = 255, a2: int = 255) -> QLinearGradient:
+    rad = math.radians(angle)
+    dx, dy = math.cos(rad), math.sin(rad)
+    half = abs(dx) * rect.width() / 2.0 + abs(dy) * rect.height() / 2.0
+    cx, cy = rect.center().x(), rect.center().y()
+    g = QLinearGradient(cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half)
+    g.setColorAt(0.0, _col(c1, a1))
+    g.setColorAt(1.0, _col(c2, a2))
+    return g
+
+
+def _fill_round(p: QPainter, rect: QRectF, radius: float, color: QColor | QLinearGradient) -> None:
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    p.drawPath(_round_path(rect, radius))
+
+
+def _stroke_round(p: QPainter, rect: QRectF, radius: float, color: QColor, width: float = 1.0) -> None:
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(color, width))
+    p.drawPath(_round_path(rect, radius))
+
+
+def _glow(p: QPainter, cx: float, cy: float, radius: float, rgb: RGB, alpha: float) -> None:
+    if alpha <= 0:
+        return
+    g = QRadialGradient(cx, cy, 0, cx, cy, max(1.0, radius))
+    g.setColorAt(0.0, _col(rgb, int(min(255, alpha))))
+    g.setColorAt(1.0, _col(rgb, 0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(g)
+    p.drawEllipse(QPointF(cx, cy), radius, radius)
+
+
+def _text(
+    p: QPainter,
+    x: float,
+    y: float,
+    value: str,
+    font: QFont,
+    color: RGB | QColor,
+    alpha: int = 255,
+) -> None:
+    if not value:
+        return
+    p.setFont(font)
+    p.setPen(_col(color, alpha) if isinstance(color, tuple) else color)
+    fm = QFontMetrics(font)
+    p.drawText(int(round(x)), int(round(y + fm.ascent() * 0.92)), value)
+
+
+def _text_right(
+    p: QPainter,
+    right: float,
+    y: float,
+    value: str,
+    font: QFont,
+    color: RGB | QColor,
+    alpha: int = 255,
+) -> None:
+    p.setFont(font)
+    w = QFontMetrics(font).horizontalAdvance(value)
+    _text(p, right - w, y, value, font, color, alpha)
+
+
+def _text_center(
+    p: QPainter,
+    rect: QRectF,
+    value: str,
+    font: QFont,
+    color: RGB | QColor,
+    alpha: int = 255,
+) -> None:
+    if not value:
+        return
+    p.setFont(font)
+    p.setPen(_col(color, alpha) if isinstance(color, tuple) else color)
+    p.drawText(rect, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter, value)
+
+
+def _spaced(p: QPainter, x: float, y: float, value: str, font: QFont, color: RGB, spacing: float = 1.0) -> None:
+    p.setFont(font)
+    fm = QFontMetrics(font)
+    for ch in value:
+        _text(p, x, y, ch, font, color)
+        x += fm.horizontalAdvance(ch) + spacing
+
+
+def _elide(p: QPainter, value: str, font: QFont, max_width: float, suffix: str = "…") -> str:
+    if max_width <= 0:
+        return ""
+    fm = QFontMetrics(font)
+    if fm.horizontalAdvance(value) <= max_width:
+        return value
+    out = value
+    while out and fm.horizontalAdvance(out + suffix) > max_width:
+        out = out[:-1]
+    return out.rstrip() + suffix
 
 
 def _format_size(value: int) -> str:
     if not value:
-        return "—"
+        return "--"
     gib = value / 1073741824.0
-    if gib >= 100:
-        return "{:.0f} GB".format(gib)
-    if gib >= 1:
-        return "{:.1f} GB".format(gib)
-    mib = value / 1048576.0
-    if mib >= 1:
-        return "{:.0f} MB".format(mib)
-    return "{:.0f} KB".format(value / 1024.0) if value >= 1024 else "{} B".format(value)
+    return "{:.1f} GB".format(gib)
+
+
+def _format_duration(ms: int) -> str:
+    if ms <= 0:
+        return "即将"
+    seconds = max(1, ms // 1000)
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours >= 1:
+        return "{}小时{}分".format(hours, minutes)
+    if minutes >= 1:
+        return "{}分{}秒".format(minutes, secs)
+    return "{}秒".format(secs)
+
+
+def _format_countdown(seconds: float) -> str:
+    s = max(0, int(math.ceil(seconds)))
+    return "{}分{:02d}秒".format(s // 60, s % 60) if s >= 60 else "{}秒".format(s)
+
+
+# --------------------------------------------------------------------------- 数据模型
+@dataclass
+class Presentation:
+    enabled: bool = True
+    update_enabled: bool = False
+    predownload_enabled: bool = False
+    update_mode: bool = False
+    button_text: str = "正在读取状态…"
+    status_title: str = "正在读取状态"
+    status_detail: str = "正在核对目录入口与官方启动器。"
+    accent: RGB = MUTED
+    button_a: RGB = CN_A
+    button_b: RGB = CN_B
+    pulse: bool = False
+    kill_mode: bool = False
+
+
+@dataclass
+class TierReport:
+    checked: bool = False
+    complete: bool = False
+    missing: int = 0
+    size_mismatch: int = 0
+    md5_mismatch: int = 0
+    error: str = ""
+
+
+@dataclass
+class RedeemEntry:
+    code: str
+    region: Region
+    expires_text: str = ""
+    expired: bool = False
+
+
+@dataclass
+class _Stars:
+    x: float
+    y: float
+    radius: float
+    alpha: float
+    phase: float
+    speed: float
+    tint: int
 
 
 class _Worker(QObject):
@@ -54,416 +321,240 @@ class _Worker(QObject):
     err = Signal(str)
 
 
-class ServerCard(QFrame):
-    clicked = Signal(object)
-
-    def __init__(self, region: Region, parent=None):
-        super().__init__(parent)
-        self.region = region
-        self.setObjectName("serverCard")
-        self.setProperty("region", region.value)
-        self.setProperty("selected", "false")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(300)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(26, 22, 26, 20)
-        root.setSpacing(4)
-
-        top = QHBoxLayout()
-        self.region_label = QLabel("CN  /  官方服务器" if region is Region.CHINA else "GLOBAL  /  海外官方服务器")
-        self.region_label.setObjectName("cardRegion")
-        self.region_label.setProperty("region", region.value)
-        top.addWidget(self.region_label)
-        top.addStretch(1)
-        self.active_badge = QLabel("●  当前生效")
-        self.active_badge.setObjectName("activeBadge")
-        self.active_badge.setProperty("region", region.value)
-        self.active_badge.setVisible(False)
-        top.addWidget(self.active_badge)
-        root.addLayout(top)
-
-        self.name_label = QLabel(display_name(region))
-        self.name_label.setObjectName("cardName")
-        root.addWidget(self.name_label)
-
-        self.subtitle_label = QLabel(
-            "国服官方启动器 · 中国大陆区" if region is Region.CHINA else "国际服官方启动器 · 海外区"
-        )
-        self.subtitle_label.setObjectName("cardSubtitle")
-        root.addWidget(self.subtitle_label)
-
-        root.addStretch(1)
-
-        metrics = QHBoxLayout()
-        metrics.setSpacing(24)
-        self.version_value = self._metric(metrics, "游戏版本")
-        self.tier_value = self._metric(metrics, "画质资源")
-        self.size_value = self._metric(metrics, "占用空间")
-        metrics.addStretch(1)
-        root.addLayout(metrics)
-
-        root.addSpacing(14)
-
-        self.state_label = QLabel("○  点击选择此版本")
-        self.state_label.setObjectName("cardState")
-        root.addWidget(self.state_label)
-
-    @staticmethod
-    def _metric(parent_layout: QHBoxLayout, title: str) -> QLabel:
-        box = QVBoxLayout()
-        box.setSpacing(2)
-        caption = QLabel(title)
-        caption.setObjectName("metricLabel")
-        value = QLabel("—")
-        value.setObjectName("metricValue")
-        box.addWidget(caption)
-        box.addWidget(value)
-        parent_layout.addLayout(box)
-        return value
-
-    def mousePressEvent(self, event):  # noqa: N802 - Qt 命名
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.region)
-        super().mousePressEvent(event)
-
-    def set_selected(self, selected: bool) -> None:
-        self.setProperty("selected", "true" if selected else "false")
-        self.state_label.setProperty("selected", "true" if selected else "false")
-        _restyle(self)
-        _restyle(self.state_label)
-
-    def update_info(self, info: RegionSnapshotInfo | None, selected: bool, active: bool, loading: bool = False) -> None:
-        self.set_selected(selected)
-        self.active_badge.setVisible(active)
-        if loading and info is None:
-            self.version_value.setText("…")
-            self.tier_value.setText("…")
-            self.size_value.setText("…")
-        else:
-            if info is None:
-                self.version_value.setText("—")
-                self.tier_value.setText("—")
-                self.size_value.setText("—")
-            else:
-                self.version_value.setText(info.game_version or "—")
-                self.tier_value.setText((info.resource_tier or "未检测").upper())
-                self.size_value.setText(_format_size(info.game_bytes))
-        if active and selected:
-            state = "●  当前生效 · 已选择"
-        elif active:
-            state = "●  当前生效"
-        elif selected:
-            state = "○  已选择，启动时自动切换"
-        else:
-            state = "○  点击选择此版本"
-        self.state_label.setText(state)
-
-
+# --------------------------------------------------------------------------- 主窗口
 class MainWindow(QWidget):
     def __init__(self, manager: Manager | None = None, initial_sizes: bool = True):
         super().__init__()
         self._manager = manager or Manager(ManagerOptions.defaults())
         self._status: ManagerStatus | None = None
         self._settings: AppSettings | None = None
-        self._selected = Region.CHINA
+        self._selected = Region.GLOBAL
         self._user_selected = False
         self._refreshing = False
         self._workers: set[_Worker] = set()
-        self._drag_offset: QPoint | None = None
         self._allow_close = False
         self._tray: QSystemTrayIcon | None = None
-        self._toast_timer = QTimer(self)
-        self._toast_timer.setSingleShot(True)
-        self._toast_timer.timeout.connect(self._clear_toast)
+
+        # 原版交互与动画状态
+        self._t0 = time.monotonic()
+        self._now = 0.0
+        self._cards_hidden = False
+        self._busy = False
+        self._busy_text = ""
+        self._busy_detail = ""
+        self._notice = ""
+        self._notice_until = 0.0
+        self._update_hint = "启动即自动核对官方版本  ·  更新由本软件完成"
+        self._update_badge = False
+        self._predownload_visible = False
+        self._predownload_complete = False
+        self._local_version = ""
+        self._live_version = ""
+        self._update_check_done = False
+        self._hover_card = -1
+        self._hover_close = False
+        self._hover_min = False
+        self._hover_pure = False
+        self._hover_gacha = False
+        self._hover_settings = False
+        self._hover_cleanup = False
+        self._hover_launcher = False
+        self._hover_account_refresh = False
+        self._hover_redeem = -1
+        self._hover_tier = -1
+        self._hover_button = False
+        self._press_button = False
+        self._hover_predownload = False
+        self._press_predownload = False
+        self._hover_anim = [0.0, 0.0]
+        self._select_anim = [0.0, 0.0]
+        self._button_hover = 0.0
+        self._button_press = 0.0
+        self._predownload_hover = 0.0
+        self._predownload_press = 0.0
+        self._gacha_hover = 0.0
+        self._settings_hover = 0.0
+        self._cleanup_hover = 0.0
+        self._launcher_hover = 0.0
+        self._pure_hover = 0.0
+        self._account_refresh_hover = 0.0
+        self._close_hover = 0.0
+        self._min_hover = 0.0
+        self._tier_hover = [0.0] * 6
+        self._account_refresh_hover_anim = 0.0
+        self._copied_redeem = -1
+        self._copied_redeem_until = 0.0
+        self._launch_tiers: dict[Region, str] = {}
+        self._integrity: dict[tuple[Region, str], TierReport] = {}
+        self._redeems: dict[Region, RedeemEntry] = {}
+        self._account_snapshots: dict[Region, AccountSnapshot] = {}
+        self._account_errors: dict[Region, str] = {}
+        self._account_busy = False
+        self._account_last_attempt = time.time()
+        self._drag_offset: QPoint | None = None
+        self._pill_width = 190.0
+
+        rng = random.Random(20261227)
+        self._stars = [
+            _Stars(
+                rng.uniform(10, BASE_W - 10),
+                rng.uniform(80, BASE_H - 30),
+                rng.uniform(0.6, 1.7),
+                rng.uniform(0.18, 0.62),
+                rng.uniform(0, math.tau),
+                rng.uniform(1.1, 3.2),
+                rng.randint(0, 2),
+            )
+            for _ in range(64)
+        ]
+
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        self._icon_path = app_icon_path()
+        self._app_pixmap = self._load_pixmap(self._icon_path, 42, 42)
+        self._bg_pixmap = self._load_pixmap(os.path.join(root, "assets", "bg-home.jpg"), int(BASE_W), int(BASE_H), expand=True)
+        self._metric_icons = {
+            name: self._load_pixmap(os.path.join(root, "assets", "account-icons", name + ".png"), 40, 40)
+            for name in ("energy", "stored", "liveness", "battlepass")
+        }
 
         self.setWindowTitle(APP_TITLE)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(1280, 760)
-        self.setMinimumSize(1120, 680)
-        icon_path = app_icon_path()
-        if icon_path:
-            self.setWindowIcon(QIcon(icon_path))
+        self.setFixedSize(int(BASE_W), int(BASE_H))
+        if self._icon_path:
+            self.setWindowIcon(QIcon(self._icon_path))
 
-        self._build_ui(icon_path)
         self._setup_tray()
         self._apply_placeholder()
+
+        self._anim = QTimer(self)
+        self._anim.setInterval(33)
+        self._anim.timeout.connect(self._tick)
+        self._anim.start()
 
         self._poll = QTimer(self)
         self._poll.setInterval(2000)
         self._poll.timeout.connect(lambda: self._refresh(include_sizes=False))
         self._poll.start()
         QTimer.singleShot(60, lambda: self._refresh(include_sizes=initial_sizes))
+        QTimer.singleShot(500, self._load_optional_data)
 
-    # ------------------------------------------------------------------ 构建界面
-    def _build_ui(self, icon_path: str) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 16, 16, 16)
-        self._root = QFrame()
-        self._root.setObjectName("root")
-        outer.addWidget(self._root)
+    @staticmethod
+    def _load_pixmap(path: str, w: int, h: int, expand: bool = False) -> QPixmap | None:
+        if not path or not os.path.isfile(path):
+            return None
+        pix = QPixmap(path)
+        if pix.isNull():
+            return None
+        mode = Qt.AspectRatioMode.KeepAspectRatioByExpanding if expand else Qt.AspectRatioMode.KeepAspectRatio
+        scaled = pix.scaled(w, h, mode, Qt.TransformationMode.SmoothTransformation)
+        if expand:
+            x = max(0, (scaled.width() - w) // 2)
+            y = max(0, (scaled.height() - h) // 2)
+            scaled = scaled.copy(x, y, min(w, scaled.width() - x), min(h, scaled.height() - y))
+            if scaled.width() < w or scaled.height() < h:
+                canvas = QPixmap(w, h)
+                canvas.fill(Qt.GlobalColor.transparent)
+                p = QPainter(canvas)
+                p.drawPixmap((w - scaled.width()) // 2, (h - scaled.height()) // 2, scaled)
+                p.end()
+                return canvas
+        return scaled
 
-        layout = QVBoxLayout(self._root)
-        layout.setContentsMargins(30, 22, 30, 18)
-        layout.setSpacing(14)
+    # ------------------------------------------------------------------ 可选数据模块
+    def _load_optional_data(self) -> None:
+        """兑换码、实时账号与资源校验：先显示缓存，再后台刷新。"""
+        self._refresh_integrity()
+        self._refresh_accounts()
+        try:
+            from ..redeem import load_cached, load_or_fetch
 
-        # 顶部栏
-        header = QHBoxLayout()
-        header.setSpacing(14)
-        icon_label = QLabel()
-        if icon_path and os.path.isfile(icon_path):
-            pixmap = QPixmap(icon_path)
-            if not pixmap.isNull():
-                icon_label.setPixmap(
-                    pixmap.scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-                )
-        icon_label.setFixedSize(48, 48)
-        header.addWidget(icon_label)
+            opts = ManagerOptions.create_unconfigured_defaults()
+            self._redeems = dict(load_cached(opts) or {})
+            self._run_bg(
+                lambda: load_or_fetch(opts),
+                self._redeem_loaded,
+                lambda _msg: None,
+            )
+        except ImportError:
+            pass
 
-        title_box = QVBoxLayout()
-        title_box.setSpacing(1)
-        title = QLabel(APP_TITLE)
-        title.setObjectName("titleLabel")
-        subtitle = QLabel("WUTHERING WAVES  /  DUAL-SERVER DESK")
-        subtitle.setObjectName("subtitleLabel")
-        title_box.addWidget(title)
-        title_box.addWidget(subtitle)
-        header.addLayout(title_box)
-        header.addStretch(1)
+    def _redeem_loaded(self, entries) -> None:
+        self._redeems = dict(entries or {})
+        self.update()
 
-        self.top_badge = QLabel("●  正在读取…")
-        self.top_badge.setObjectName("topBadge")
-        header.addWidget(self.top_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+    def _refresh_integrity(self) -> None:
+        try:
+            from .. import integrity
 
-        self.settings_button = QPushButton("设置")
-        self.settings_button.setObjectName("ghostButton")
-        self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.settings_button.clicked.connect(self._open_settings)
-        header.addWidget(self.settings_button, 0, Qt.AlignmentFlag.AlignVCenter)
+            reports = integrity.snapshot(self._status)
+            self._integrity = dict(reports or {})
+        except ImportError:
+            pass
+        self.update()
 
-        self.min_button = QPushButton("—")
-        self.min_button.setObjectName("winButton")
-        self.min_button.setToolTip("最小化")
-        self.min_button.clicked.connect(self.showMinimized)
-        header.addWidget(self.min_button, 0, Qt.AlignmentFlag.AlignVCenter)
+    def _refresh_accounts(self) -> None:
+        if self._account_busy:
+            return
+        region = self._selected
+        cached = snapshot_for(region, allow_live=False)
+        if cached is not None:
+            self._account_snapshots[region] = cached
+            self.update()
+        self._account_busy = True
+        self._account_last_attempt = time.time()
 
-        self.close_button = QPushButton("✕")
-        self.close_button.setObjectName("closeButton")
-        self.close_button.setToolTip("最小化到托盘")
-        self.close_button.clicked.connect(self.close)
-        header.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addLayout(header)
+        def work():
+            return region, snapshot_for(region, allow_live=True)
 
-        # 选择提示
-        section = QHBoxLayout()
-        section_title = QLabel("选择要启动的服务器")
-        section_title.setObjectName("sectionTitle")
-        section.addWidget(section_title)
-        section.addStretch(1)
-        hint = QLabel("点击卡片选择 · 启动时自动切换当前目录入口")
-        hint.setObjectName("sectionHint")
-        section.addWidget(hint, 0, Qt.AlignmentFlag.AlignBottom)
-        layout.addLayout(section)
+        def done(result):
+            reg, snap = result
+            self._account_busy = False
+            self._account_errors.pop(reg, None)
+            if snap is not None:
+                self._account_snapshots[reg] = snap
+            self.update()
 
-        # 服务器卡片
-        cards = QHBoxLayout()
-        cards.setSpacing(20)
-        self.card_cn = ServerCard(Region.CHINA)
-        self.card_global = ServerCard(Region.GLOBAL)
-        self.card_cn.clicked.connect(self._select)
-        self.card_global.clicked.connect(self._select)
-        cards.addWidget(self.card_cn, 1)
-        cards.addWidget(self.card_global, 1)
-        layout.addLayout(cards, 1)
+        def err(message):
+            self._account_busy = False
+            self._account_errors[region] = message
+            self.update()
 
-        # 状态面板 + 操作区
-        bottom = QHBoxLayout()
-        bottom.setSpacing(18)
+        self._run_bg(work, done, err, show_error=False)
 
-        self.status_panel = QFrame()
-        self.status_panel.setObjectName("statusPanel")
-        status_layout = QVBoxLayout(self.status_panel)
-        status_layout.setContentsMargins(22, 16, 22, 16)
-        status_layout.setSpacing(6)
-        self.status_heading = QLabel("正在读取环境状态…")
-        self.status_heading.setObjectName("statusHeading")
-        self.status_detail = QLabel("请稍候。")
-        self.status_detail.setObjectName("statusDetail")
-        self.status_toast = QLabel("")
-        self.status_toast.setObjectName("statusToast")
-        self.status_toast.setVisible(False)
-        status_layout.addWidget(self.status_heading)
-        status_layout.addWidget(self.status_detail)
-        status_layout.addWidget(self.status_toast)
-        bottom.addWidget(self.status_panel, 1, Qt.AlignmentFlag.AlignVCenter)
-
-        action_box = QVBoxLayout()
-        action_box.setSpacing(6)
-        action_row = QHBoxLayout()
-        action_row.setSpacing(12)
-        self.primary_button = QPushButton("启动游戏 →")
-        self.primary_button.setObjectName("primaryButton")
-        self.primary_button.setProperty("kind", "primary")
-        self.primary_button.setMinimumWidth(330)
-        self.primary_button.setMinimumHeight(64)
-        self.primary_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.primary_button.clicked.connect(self._on_primary)
-        action_row.addWidget(self.primary_button)
-
-        self.launcher_button = QPushButton("官方启动器")
-        self.launcher_button.setObjectName("launcherButton")
-        self.launcher_button.setProperty("kind", "normal")
-        self.launcher_button.setMinimumWidth(128)
-        self.launcher_button.setMinimumHeight(64)
-        self.launcher_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.launcher_button.clicked.connect(self._on_launcher)
-        action_row.addWidget(self.launcher_button)
-        action_box.addLayout(action_row)
-
-        self.action_caption = QLabel("直启 · -krqlv=自动 · 更新请用官方启动器")
-        self.action_caption.setObjectName("footerHint")
-        self.action_caption.setAlignment(Qt.AlignmentFlag.AlignRight)
-        action_box.addWidget(self.action_caption)
-        bottom.addLayout(action_box)
-        layout.addLayout(bottom)
-
-        # 底部说明
-        footer = QHBoxLayout()
-        left = QLabel("●  非官方本地管理工具 · 不修改官方启动器文件")
-        left.setObjectName("footerHint")
-        footer.addWidget(left)
-        footer.addStretch(1)
-        right = QLabel("← →  选择      Enter  启动      F5  刷新")
-        right.setObjectName("footerHint")
-        footer.addWidget(right)
-        layout.addLayout(footer)
-
+    # ------------------------------------------------------------------ 托盘
     def _setup_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        icon_path = app_icon_path()
-        icon = QIcon(icon_path) if icon_path else self.windowIcon()
+        icon = QIcon(self._icon_path) if self._icon_path else self.windowIcon()
         tray = QSystemTrayIcon(icon, self)
         tray.setToolTip(APP_TITLE)
         menu = QMenu()
-        show_action = menu.addAction("显示主界面")
-        show_action.triggered.connect(self._restore_window)
-        quit_action = menu.addAction("退出")
-        quit_action.triggered.connect(self._quit_app)
+        menu.addAction("显示主界面").triggered.connect(self._restore_window)
+        menu.addAction("退出").triggered.connect(self._quit_app)
         tray.setContextMenu(menu)
         tray.activated.connect(self._on_tray_activated)
         tray.show()
         self._tray = tray
 
-    # ------------------------------------------------------------------ 状态渲染
-    def _apply_placeholder(self) -> None:
-        loading = ManagerStatus(heading="正在读取环境状态…", detail="正在扫描两套客户端与活动入口，请稍候。")
-        self._render(loading, loading=True)
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._restore_window()
 
-    def _active_region(self) -> Region | None:
-        if self._status and self._status.is_ready and self._status.active_key:
-            try:
-                from ..region import parse_region
+    def _restore_window(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
-                return parse_region(self._status.active_key)
-            except Exception:
-                return None
-        return None
-
-    def _card(self, region: Region) -> ServerCard:
-        return self.card_cn if region is Region.CHINA else self.card_global
-
-    def _render(self, status: ManagerStatus, loading: bool = False) -> None:
-        active = self._active_region()
-        for region in (Region.CHINA, Region.GLOBAL):
-            info = None
-            if status.regions:
-                try:
-                    info = status.for_region(region)
-                except KeyError:
-                    info = None
-            self._card(region).update_info(
-                info,
-                selected=(region is self._selected),
-                active=(active is region),
-                loading=loading,
-            )
-
-        # 顶部徽章
-        if status.is_ready and active is not None:
-            self.top_badge.setText("●  当前生效 · " + display_name(active))
-            self.top_badge.setProperty("region", active.value)
-        elif loading:
-            self.top_badge.setText("●  正在读取…")
-            self.top_badge.setProperty("region", "")
-        else:
-            self.top_badge.setText("●  " + (status.heading or "未就绪"))
-            self.top_badge.setProperty("region", "")
-        _restyle(self.top_badge)
-
-        # 状态面板
-        self.status_heading.setText(status.heading or "")
-        detail = status.detail or ""
-        if status.is_ready and active is not None and status.regions:
-            info = status.for_region(active)
-            tier = (info.resource_tier or "auto").lower()
-            detail = (
-                "直接运行 Client-Win64-Shipping.exe -krqlv=" + tier
-                + "，跳过官方启动器；更新请用右侧按钮。"
-            )
-        self.status_detail.setText(detail)
-
-        # 主按钮
-        btn = self.primary_button
-        launcher_btn = self.launcher_button
-        if status.game_running:
-            btn.setText("关闭游戏")
-            btn.setProperty("kind", "danger")
-            btn.setEnabled(True)
-        elif not status.is_ready:
-            if status.can_migrate:
-                btn.setText("整理并启动" + display_name(self._selected) + "游戏 →")
-                btn.setProperty("kind", "primary")
-                btn.setEnabled(True)
-            else:
-                btn.setText("目录未就绪")
-                btn.setProperty("kind", "primary")
-                btn.setEnabled(False)
-        else:
-            if active is self._selected:
-                btn.setText("启动" + display_name(self._selected) + "游戏 →")
-            else:
-                btn.setText("切换并启动" + display_name(self._selected) + "游戏 →")
-            btn.setProperty("kind", "primary")
-            btn.setEnabled(True)
-        _restyle(btn)
-
-        # 官方启动器按钮
-        if status.launcher_running:
-            launcher_btn.setText("关闭官方启动器")
-            launcher_btn.setProperty("kind", "danger")
-            launcher_btn.setEnabled(True)
-        elif not status.is_ready:
-            launcher_btn.setText("官方启动器")
-            launcher_btn.setProperty("kind", "normal")
-            launcher_btn.setEnabled(False)
-        else:
-            launcher_btn.setText("官方启动器")
-            launcher_btn.setProperty("kind", "normal")
-            launcher_btn.setEnabled(True)
-        _restyle(launcher_btn)
-
-        # 底部小字：显示当前生效版本与档位
-        tier_text = "自动"
-        if status.is_ready and active is not None and status.regions:
-            info = status.for_region(active)
-            tier_text = (info.resource_tier or "自动").lower()
-        self.action_caption.setText("直启 · -krqlv=" + tier_text + " · 更新请用官方启动器")
+    def _quit_app(self) -> None:
+        self._allow_close = True
+        if self._tray is not None:
+            self._tray.hide()
+        self.close()
+        QApplication.quit()
 
     # ------------------------------------------------------------------ 后台任务
-    def _run_bg(self, fn, on_ok, on_err=None) -> None:
+    def _run_bg(self, fn, on_ok, on_err=None, show_error: bool = True) -> None:
         worker = _Worker()
         self._workers.add(worker)
 
@@ -475,7 +566,7 @@ class MainWindow(QWidget):
             self._workers.discard(worker)
             if on_err is not None:
                 on_err(message)
-            else:
+            elif show_error:
                 self._show_error(message)
 
         worker.ok.connect(_ok)
@@ -490,6 +581,213 @@ class MainWindow(QWidget):
                 worker.ok.emit(result)
 
         threading.Thread(target=_work, daemon=True).start()
+
+    def _apply_placeholder(self) -> None:
+        self._status = ManagerStatus(heading="正在读取状态", detail="正在核对目录入口与官方启动器。")
+        self.update()
+
+    def _active_region(self) -> Region | None:
+        if self._status and self._status.is_ready and self._status.active_key:
+            try:
+                return parse_region(self._status.active_key)
+            except Exception:
+                return None
+        return None
+
+    def _accent(self, region: Region) -> tuple[RGB, RGB]:
+        return (CN_A, CN_B) if region is Region.CHINA else (GL_A, GL_B)
+
+    def _card_rect(self, region: Region) -> QRectF:
+        return CN_RECT if region is Region.CHINA else GL_RECT
+
+    def _index(self, region: Region) -> int:
+        return 0 if region is Region.CHINA else 1
+
+    def _redeem_rect(self, region: Region) -> QRectF:
+        card = self._card_rect(region)
+        return _rect(card.right() - 24 - 224, card.top() + 62, 224, 42)
+
+    def _tier_rects(self, region: Region) -> list[QRectF]:
+        card = self._card_rect(region)
+        x = card.right() - 24 - 156
+        y = card.top() + 272
+        return [_rect(x + i * 54, y, 48, 24) for i in range(3)]
+
+    def _gacha_rect(self) -> QRectF:
+        right = HEADER_RIGHT_EDGE - self._pill_width - HEADER_PILL_GAP
+        return _rect(right - 118, 30, 118, 36)
+
+    def _settings_rect(self) -> QRectF:
+        g = self._gacha_rect()
+        return _rect(g.x() - HEADER_BUTTON_GAP - 96, 30, 96, 36)
+
+    def _cleanup_rect(self) -> QRectF:
+        s = self._settings_rect()
+        return _rect(s.x() - HEADER_BUTTON_GAP - 104, 30, 104, 36)
+
+    def _pill_rect(self) -> QRectF:
+        return _rect(HEADER_RIGHT_EDGE - self._pill_width, 32, self._pill_width, 34)
+
+    def _tier_available(self, region: Region, tier: str) -> bool:
+        info = self._status.for_region(region) if self._status and self._status.regions else None
+        if info is None:
+            return False
+        report = self._integrity.get((region, tier))
+        if report is not None and report.checked and not report.complete:
+            return False
+        installed = getattr(info, "installed_tiers", None) or []
+        if installed:
+            return any(str(t).lower() == tier for t in installed)
+        return str(getattr(info, "resource_tier", "") or "").lower() == tier
+
+    def _get_launch_tier(self, region: Region) -> str:
+        info = self._status.for_region(region) if self._status and self._status.regions else None
+        preferred = str(getattr(info, "resource_tier", "") or "").lower() if info else ""
+        chosen = self._launch_tiers.get(region, "")
+        if chosen and self._tier_available(region, chosen):
+            return chosen
+        if preferred and self._tier_available(region, preferred):
+            return preferred
+        for value in (getattr(info, "installed_tiers", None) or []) if info else []:
+            t = str(value).lower()
+            if t in TIER_NAMES and self._tier_available(region, t):
+                return t
+        return chosen or preferred or "uhd"
+
+    def _build_presentation(self) -> Presentation:
+        p = Presentation()
+        a1, a2 = self._accent(self._selected)
+        p.accent, p.button_a, p.button_b = a1, a1, a2
+        status = self._status
+        if status is None:
+            p.enabled = False
+            return p
+        if self._busy:
+            p.enabled = False
+            p.button_text = self._busy_text
+            p.status_title = self._busy_text
+            p.status_detail = self._busy_detail or "请稍候，不要关闭工具或运行中的程序。"
+            p.accent = AMBER
+            p.pulse = True
+            return p
+        if not status.is_ready:
+            p.enabled = status.can_migrate and not status.game_running and not status.updater_running and not status.launcher_running
+            p.button_text = (
+                "请先退出官方启动器" if status.launcher_running
+                else ("整理目录并启用切换  →" if status.can_migrate else "目录需要检查")
+            )
+            p.status_title = status.heading or "目录需要检查"
+            p.status_detail = (
+                "请从任务栏或系统托盘完全退出官方启动器后再整理；工具不会强制结束官方进程。"
+                if status.launcher_running else (status.detail or "")
+            )
+            p.accent = AMBER
+            p.button_a = (255, 197, 116)
+            p.button_b = (246, 161, 102)
+            p.pulse = True
+            return p
+        active = self._active_region()
+        active_name = display_name(active) if active else ""
+        selected_name = display_name(self._selected)
+        tier = self._get_launch_tier(self._selected)
+        if status.game_running:
+            p.enabled = True
+            p.kill_mode = True
+            p.predownload_enabled = True
+            p.button_text = "关闭游戏"
+            p.status_title = active_name + "游戏正在运行"
+            p.status_detail = "可结束游戏及其子进程；不会关闭官方启动器。未保存的游戏进度可能丢失。"
+            p.accent = DANGER
+            p.button_a = (255, 129, 112)
+            p.button_b = (231, 76, 104)
+            return p
+        if status.updater_running:
+            p.enabled = False
+            p.button_text = "官方启动器正在更新"
+            p.status_title = "检测到更新程序正在运行"
+            p.status_detail = "请等待官方更新或校验完成，工具不会中断官方进程。"
+            p.accent = AMBER
+            p.button_a = p.button_b = AMBER
+            p.pulse = True
+            return p
+        selected_is_active = active is self._selected
+        update_mode = self._update_check_done and bool(self._live_version) and (
+            not self._local_version or self._local_version.lower() != self._live_version.lower()
+        )
+        p.update_mode = update_mode
+        if selected_is_active:
+            if status.launcher_running:
+                p.enabled = False
+                p.button_text = "请先退出官方启动器"
+                p.status_title = "官方启动器正在运行"
+                p.status_detail = "请先关闭官方启动器，再从这里直接启动游戏，避免官方校验与游戏同时访问文件。"
+                p.accent = AMBER
+            else:
+                p.enabled = True
+                p.update_enabled = True
+                p.predownload_enabled = True
+                p.button_text = "更新到 " + self._live_version + "  →" if update_mode else "启动" + selected_name + "游戏  →"
+                p.status_title = "本地版本与官方不符 · 点击即更新" if update_mode else "一切就绪 · 当前为" + active_name
+                p.status_detail = (
+                    "本地 " + (self._local_version or "未登记") + "，官方正式版 " + self._live_version +
+                    "；已有预下载内容直接用本地缓存更新，否则拉取官方资源包。"
+                    if update_mode else
+                    "直接运行 Client-Win64-Shipping.exe -krqlv=" + tier + "；资源下载与版本更新全部由本软件完成。"
+                )
+            return p
+        p.enabled = not status.launcher_running
+        p.button_text = "更新到 " + self._live_version + "  →" if update_mode else "切换并启动" + selected_name + "游戏  →"
+        if status.launcher_running:
+            p.button_text = "请先退出官方启动器"
+            p.status_title = "切换前请先退出官方启动器"
+            p.status_detail = "请从任务栏或系统托盘完全退出官方启动器；工具不会强制结束正在运行或更新的官方进程。"
+            p.accent = AMBER
+        else:
+            p.update_enabled = True
+            p.predownload_enabled = True
+            p.status_title = "所选服务器版本落后 · 先更新再启动" if update_mode else (
+                "准备从" + active_name + "切换到" + selected_name
+            )
+            p.status_detail = (
+                "本地与官方正式版 " + self._live_version + " 不符；点主按钮即更新，完成后再切换启动。"
+                if update_mode else
+                "启动时自动切换唯一活动入口，再以 -krqlv=" + tier + " 直接运行" + selected_name + "客户端；另一版本保持不变。"
+            )
+        p.accent = a1
+        return p
+
+    # ------------------------------------------------------------------ 动画与刷新
+    def _tick(self) -> None:
+        self._now = time.monotonic() - self._t0
+        step = 0.24
+        targets = (
+            (self._hover_anim, 0, 1.0 if self._hover_card == 0 else 0.0),
+            (self._hover_anim, 1, 1.0 if self._hover_card == 1 else 0.0),
+            (self._select_anim, 0, 1.0 if self._selected is Region.CHINA else 0.0),
+            (self._select_anim, 1, 1.0 if self._selected is Region.GLOBAL else 0.0),
+        )
+        for arr, idx, target in targets:
+            arr[idx] += (target - arr[idx]) * step
+        pairs = (
+            ("_button_hover", 1.0 if self._hover_button else 0.0),
+            ("_button_press", 1.0 if self._press_button else 0.0),
+            ("_predownload_hover", 1.0 if self._hover_predownload else 0.0),
+            ("_predownload_press", 1.0 if self._press_predownload else 0.0),
+            ("_gacha_hover", 1.0 if self._hover_gacha else 0.0),
+            ("_settings_hover", 1.0 if self._hover_settings else 0.0),
+            ("_cleanup_hover", 1.0 if self._hover_cleanup else 0.0),
+            ("_launcher_hover", 1.0 if self._hover_launcher else 0.0),
+            ("_pure_hover", 1.0 if self._hover_pure else 0.0),
+            ("_account_refresh_hover", 1.0 if self._hover_account_refresh else 0.0),
+            ("_account_refresh_hover_anim", 1.0 if self._hover_account_refresh else 0.0),
+            ("_close_hover", 1.0 if self._hover_close else 0.0),
+            ("_min_hover", 1.0 if self._hover_min else 0.0),
+        )
+        for attr, target in pairs:
+            setattr(self, attr, getattr(self, attr) + (target - getattr(self, attr)) * step)
+        for i in range(6):
+            self._tier_hover[i] += ((1.0 if self._hover_tier == i else 0.0) - self._tier_hover[i]) * step
+        self.update()
 
     def _refresh(self, include_sizes: bool = False) -> None:
         if self._refreshing:
@@ -507,13 +805,27 @@ class MainWindow(QWidget):
         def done(result):
             self._refreshing = False
             status, settings = result
+            if not include_sizes and self._status is not None and status.regions:
+                previous = {r.region: (r.game_bytes, r.game_files) for r in self._status.regions}
+                for r in status.regions:
+                    if not r.game_bytes and r.region in previous:
+                        r.game_bytes, r.game_files = previous[r.region]
             self._status = status
             self._settings = settings
             if not self._user_selected and status.is_ready and status.active_key:
-                active = self._active_region()
-                if active is not None:
-                    self._selected = active
-            self._render(status)
+                try:
+                    active = parse_region(status.active_key)
+                    if active is not self._selected:
+                        self._selected = active
+                        self._refresh_accounts()
+                except Exception:
+                    pass
+            if settings is not None:
+                if settings.china_launch_tier:
+                    self._launch_tiers[Region.CHINA] = settings.china_launch_tier.lower()
+                if settings.global_launch_tier:
+                    self._launch_tiers[Region.GLOBAL] = settings.global_launch_tier.lower()
+            self.update()
 
         def failed(message):
             self._refreshing = False
@@ -521,192 +833,893 @@ class MainWindow(QWidget):
 
         self._run_bg(work, done, failed)
 
-    # ------------------------------------------------------------------ 交互
-    def _select(self, region: Region) -> None:
-        self._selected = region
-        self._user_selected = True
-        if self._status is not None:
-            self._render(self._status)
-
-    def _flash(self, message: str, error: bool = False, seconds: int = 5) -> None:
-        self.status_toast.setText(message)
-        self.status_toast.setStyleSheet("color: #ff9d8f;" if error else "color: #7ce8ff;")
-        self.status_toast.setVisible(True)
-        self._toast_timer.start(seconds * 1000)
-
-    def _clear_toast(self) -> None:
-        self.status_toast.setVisible(False)
+    def _flash(self, message: str, error: bool = False, seconds: float = 5.0) -> None:
+        self._notice = message
+        self._notice_until = self._now + seconds
+        self._notice_error = error
+        self.update()
 
     def _show_error(self, message: str) -> None:
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Critical)
-        box.setWindowTitle("鸣潮 · 双服切换台")
+        box.setWindowTitle(APP_TITLE)
         box.setText("操作未完成")
         box.setInformativeText(message)
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
         box.exec()
 
-    def _tier_for(self, region: Region) -> str | None:
-        if self._settings is None:
-            return None
-        value = self._settings.china_launch_tier if region is Region.CHINA else self._settings.global_launch_tier
-        return value or None
+    # ------------------------------------------------------------------ 绘制主流程
+    def paintEvent(self, event):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.setClipPath(_round_path(QRectF(0.8, 0.8, BASE_W - 1.6, BASE_H - 1.6), 25.5))
+        self._render_scene(p)
+        p.setClipping(False)
+        outline = _rect(0.8, 0.8, BASE_W - 1.6, BASE_H - 1.6)
+        _stroke_round(p, outline, 25.5, QColor(158, 77, 98, 148), 1.2)
+        p.end()
 
-    def _on_primary(self) -> None:
-        status = self._status
-        if status is None:
-            return
-        if status.game_running:
-            self._confirm_close_game()
-            return
-        region = self._selected
-        if not status.is_ready:
-            if status.can_migrate:
-                tier = self._tier_for(region)
-
-                def work():
-                    self._manager.migrate(region)
-                    self._manager.launch_game_direct(region, tier)
-                    return self._manager.inspect(False)
-
-                self._run_bg(work, self._action_done, self._action_failed)
-            else:
-                self._show_error(status.detail or "当前目录未就绪，无法启动。")
-            return
-        tier = self._tier_for(region)
-
-        def work():
-            fresh = self._manager.inspect(False)
-            if (fresh.active_key or "").lower() != region_key(region):
-                self._manager.switch_to(region)
-            self._manager.launch_game_direct(region, tier)
-            return self._manager.inspect(False)
-
-        self._run_bg(work, self._action_done, self._action_failed)
-
-    def _action_done(self, status: ManagerStatus) -> None:
-        self._status = status
-        self._render(status)
-        self._flash("已请求启动：" + display_name(self._selected) + "（直启）")
-
-    def _action_failed(self, message: str) -> None:
-        if self._status is not None:
-            self._render(self._status)
-        self._show_error(message)
-
-    def _on_launcher(self) -> None:
-        status = self._status
-        if status is None:
-            return
-        if status.launcher_running:
-            self._run_bg(
-                lambda: self._manager.terminate_launcher_processes(1000),
-                self._launcher_closed,
-                self._action_failed,
-            )
-            return
-        region = self._selected
-
-        def work():
-            fresh = self._manager.inspect(False)
-            if (fresh.active_key or "").lower() != region_key(region):
-                self._manager.switch_to(region)
-            self._manager.launch_official(region)
-            return self._manager.inspect(False)
-
-        self._run_bg(work, self._launcher_started, self._action_failed)
-
-    def _launcher_started(self, status: ManagerStatus) -> None:
-        self._status = status
-        self._render(status)
-        self._flash("已请求启动" + display_name(self._selected) + "官方启动器")
-
-    def _launcher_closed(self, _result) -> None:
-        self._flash("官方启动器已关闭")
-        self._refresh(False)
-
-    def _confirm_close_game(self) -> None:
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("关闭游戏")
-        box.setText("确定要关闭正在运行的游戏吗？")
-        box.setInformativeText("未保存的游戏进度可能丢失。只会结束游戏会话进程，不会关闭官方启动器。")
-        yes = box.addButton("关闭游戏", QMessageBox.ButtonRole.DestructiveRole)
-        no = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(no)
-        box.exec()
-        if box.clickedButton() is not yes:
-            return
-        self._run_bg(
-            lambda: self._manager.terminate_game_processes(1500),
-            self._game_closed,
-            self._action_failed,
-        )
-
-    def _game_closed(self, result) -> None:
-        if result.access_denied and result.remaining_main:
-            self._show_error(
-                "部分游戏进程未能结束（可能需要管理员权限）：" + "、".join(result.remaining_main)
-            )
+    def _render_scene(self, p: QPainter) -> None:
+        now = self._now
+        full = _rect(0, 0, BASE_W, BASE_H)
+        if self._bg_pixmap is not None:
+            p.drawPixmap(0, 0, self._bg_pixmap)
+            if not self._cards_hidden:
+                p.fillRect(full, _grad(full, (9, 14, 30), (6, 10, 22), 118, 158, 204))
         else:
-            self._flash("游戏已关闭（结束进程 {} 个）".format(result.stopped))
-        self._refresh(False)
+            p.fillRect(full, _grad(full, BG_TOP, BG_BOTTOM, 118))
 
-    def _open_settings(self) -> None:
-        initial = self._settings
-        if initial is None:
-            base = ManagerOptions.defaults()
-            initial = AppSettings.from_options(base)
-            initial.china_launch_tier = ""
-            initial.global_launch_tier = ""
-        dialog = SettingsDialog(initial, self)
-        if dialog.exec() == SettingsDialog.DialogCode.Accepted:
-            self._flash("设置已保存")
-            self._refresh(True)
-
-    # ------------------------------------------------------------------ 窗口行为
-    def _on_tray_activated(self, reason) -> None:
-        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            self._restore_window()
-
-    def _restore_window(self) -> None:
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
-
-    def _quit_app(self) -> None:
-        self._allow_close = True
-        if self._tray is not None:
-            self._tray.hide()
-        self.close()
-        QApplication.quit()
-
-    def closeEvent(self, event):  # noqa: N802 - Qt 命名
-        if not self._allow_close and self._tray is not None and self._tray.isVisible():
-            event.ignore()
-            self.hide()
+        if self._cards_hidden:
+            self._draw_header(p, now, self._build_presentation())
             return
-        if self._tray is not None:
-            self._tray.hide()
-        event.accept()
 
-    def mousePressEvent(self, event):  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 110:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
+        cn_energy = 0.30 + self._select_anim[0] * 0.32 + self._hover_anim[0] * 0.12 + (0.06 if self._hover_card == 0 else 0)
+        gl_energy = 0.30 + self._select_anim[1] * 0.32 + self._hover_anim[1] * 0.12 + (0.06 if self._hover_card == 1 else 0)
+        _glow(p, 120, 205, 520, CN_A, 42 * cn_energy)
+        _glow(p, 1045, 230, 550, GL_A, 48 * gl_energy)
+        _glow(p, 580, 690, 520, (92, 106, 224), 19)
+        if self._bg_pixmap is None:
+            self._draw_animated_backdrop(p, now)
+
+        for star in self._stars:
+            twinkle = 0.68 + 0.32 * math.sin(now * star.speed + star.phase)
+            alpha = int(star.alpha * twinkle * 255)
+            if alpha <= 0:
+                continue
+            tint = ((255, 205, 170), (170, 225, 255), (222, 232, 255))[star.tint]
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_col(tint, alpha))
+            p.drawEllipse(QPointF(star.x, star.y), star.radius, star.radius)
+
+        pres = self._build_presentation()
+        self._draw_header(p, now, pres)
+        self._draw_home_account_strip(p, now)
+        _text(p, 44, 216, "选择要启动的服务器", F_SECTION, TEXT)
+        _text_right(p, BASE_W - 44, 225, "点击卡片选择  ·  启动时自动切换当前目录入口", F_HINT, MUTED)
+        self._draw_card(p, Region.CHINA, CN_RECT, now)
+        self._draw_card(p, Region.GLOBAL, GL_RECT, now)
+        self._draw_status_panel(p, pres, now)
+        self._draw_primary_button(p, pres, now)
+        self._draw_predownload_button(p, pres, now)
+        self._draw_launcher_button(p)
+        self._draw_footer(p)
+
+    def _draw_animated_backdrop(self, p: QPainter, now: float) -> None:
+        for i in range(3):
+            phase = now * (0.045 + i * 0.012) + i * 2.1
+            cx = BASE_W * (0.5 + 0.42 * math.sin(phase))
+            cy = BASE_H * (0.34 + 0.20 * math.cos(phase * 0.73 + i))
+            radius = 280 + 80 * math.sin(phase * 0.6 + i)
+            tint = (CN_A, GL_A, (92, 106, 224))[i]
+            alpha = 9 + int(8 * (0.5 + 0.5 * math.sin(phase)))
+            _glow(p, cx, cy, radius, tint, alpha)
+        sweep_x = (now * 24.0) % (BASE_W + 520.0) - 260.0
+        band = _rect(sweep_x - 170, 0, 340, BASE_H)
+        g = QLinearGradient(band.left(), 0, band.right(), 0)
+        g.setColorAt(0.0, QColor(120, 190, 255, 0))
+        g.setColorAt(0.5, QColor(120, 190, 255, 13))
+        g.setColorAt(1.0, QColor(120, 190, 255, 0))
+        p.fillRect(band, g)
+
+    # ------------------------------------------------------------------ Header
+    def _draw_header(self, p: QPainter, now: float, pres: Presentation) -> None:
+        if self._cards_hidden:
+            self._draw_pure_button(p)
+            self._draw_window_button(p, CLOSE_RECT, True, self._close_hover)
+            self._draw_window_button(p, MIN_RECT, False, self._min_hover)
             return
-        super().mousePressEvent(event)
+        icon_rect = _rect(42, 29, 42, 42)
+        if self._app_pixmap is not None:
+            p.drawPixmap(icon_rect.toRect(), self._app_pixmap)
+        else:
+            _fill_round(p, icon_rect, 12, _grad(icon_rect, CN_A, GL_A, 30))
+        _text(p, 98, 26, "鸣潮 · 双服切换台", F_BRAND, TEXT)
+        _spaced(p, 100, 64, "WUTHERING WAVES   /   DUAL-SERVER DESK", F_MICRO, MUTED, 1.03)
+
+        label = None
+        accent = AMBER
+        status = self._status
+        if status is not None:
+            if status.is_ready and self._active_region() is not None:
+                active = self._active_region()
+                label = "当前生效  ·  " + display_name(active)
+                accent, _ = self._accent(active)
+            else:
+                label = status.heading or "正在读取状态"
+                accent = AMBER
+            p.setFont(F_LOCALE)
+            fm = QFontMetrics(F_LOCALE)
+            stable = max(fm.horizontalAdvance(label), fm.horizontalAdvance("当前生效  ·  国际服")) + 39
+            self._pill_width = stable
+
+        self._draw_cleanup_button(p)
+        self._draw_settings_button(p)
+        self._draw_gacha_button(p)
+        self._draw_pure_button(p)
+
+        if label is not None:
+            pill = self._pill_rect()
+            _fill_round(p, pill, 17, _col(accent, 23 if status.is_ready else 20))
+            _stroke_round(p, pill, 17, _col(accent, 85 if status.is_ready else 72), 1.05)
+            pulse = 0.78 + 0.22 * math.sin(now * 2.6)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_col(accent, int(255 * pulse)))
+            p.drawEllipse(QPointF(pill.x() + 15 + 3.8, pill.y() + 13.2 + 3.8), 3.8, 3.8)
+            _text(p, pill.x() + 29, pill.y() + 9.2, label, F_LOCALE, _mix(accent, TEXT, 0.22))
+
+        self._draw_window_button(p, MIN_RECT, False, self._min_hover)
+        self._draw_window_button(p, CLOSE_RECT, True, self._close_hover)
+
+    def _draw_pure_button(self, p: QPainter) -> None:
+        r = PURE_RECT
+        hover = self._pure_hover
+        accent = GL_A if self._cards_hidden else GL_B
+        top = _mix((24, 31, 51), (36, 52, 58), 0.35 + hover * 0.45)
+        bottom = _mix((16, 23, 40), (24, 36, 44), 0.25 + hover * 0.4)
+        _fill_round(p, r, 18, _grad(r, top, bottom, 90))
+        _stroke_round(p, r, 18, _col(accent, int(95 + hover * 110)), 1.15)
+        cx, cy = r.center().x(), r.center().y() + 0.5
+        glyph = _col(_mix(accent, TEXT, 0.2 + hover * 0.45))
+        pen = QPen(glyph, 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawArc(QRectF(cx - 8, cy - 5.5, 16, 11), 20 * 16, 140 * 16)
+        p.drawArc(QRectF(cx - 8, cy - 5.5, 16, 11), 200 * 16, 140 * 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glyph)
+        p.drawEllipse(QPointF(cx, cy), 2.2, 2.2)
+        if self._cards_hidden:
+            p.setPen(pen)
+            p.drawLine(QPointF(cx - 9, cy + 7.5), QPointF(cx + 9, cy - 7.5))
+
+    def _draw_gacha_button(self, p: QPainter) -> None:
+        r = self._gacha_rect()
+        hover = self._gacha_hover
+        top = _mix((24, 31, 51), (54, 47, 50), 0.35 + hover * 0.4)
+        bottom = _mix((16, 23, 40), (39, 37, 48), 0.25 + hover * 0.4)
+        _fill_round(p, r, 18, _grad(r, top, bottom, 90))
+        _stroke_round(p, r, 18, _col(CN_B, int(92 + hover * 112)), 1.05)
+        cx, cy = r.x() + 20, r.center().y() + 1
+        star = QPainterPath()
+        points = [
+            (cx, cy - 7), (cx + 2.2, cy - 2.2), (cx + 7, cy), (cx + 2.2, cy + 2.2),
+            (cx, cy + 7), (cx - 2.2, cy + 2.2), (cx - 7, cy), (cx - 2.2, cy - 2.2),
+        ]
+        star.moveTo(*points[0])
+        for pt in points[1:]:
+            star.lineTo(*pt)
+        star.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_col(_mix(CN_B, TEXT, hover * 0.35)))
+        p.drawPath(star)
+        _text(p, r.x() + 35, r.y() + 8.2, "抽卡档案", F_SMALL_BUTTON, _mix(CN_B, TEXT, hover * 0.55))
+
+    def _draw_cleanup_button(self, p: QPainter) -> None:
+        r = self._cleanup_rect()
+        hover = self._cleanup_hover
+        accent = AMBER
+        top = _mix((24, 31, 51), (54, 44, 40), 0.35 + hover * 0.45)
+        bottom = _mix((16, 23, 40), (38, 31, 34), 0.25 + hover * 0.4)
+        _fill_round(p, r, 18, _grad(r, top, bottom, 90))
+        _stroke_round(p, r, 18, _col(accent, int(86 + hover * 110)), 1.05)
+        cx, cy = r.x() + 19, r.center().y() + 1
+        glyph = _col(_mix(accent, TEXT, hover * 0.4))
+        pen = QPen(glyph, 1.45)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        lines = [
+            (-5.2, -2.6, 5.2, -2.6), (-2.2, -2.6, -1.9, -5.3), (2.2, -2.6, 1.9, -5.3),
+            (-1.9, -5.3, 1.9, -5.3), (-4, -2.6, -3.4, 5.4), (4, -2.6, 3.4, 5.4),
+            (-3.4, 5.4, 3.4, 5.4), (-1.5, -0.2, -1.5, 3), (1.5, -0.2, 1.5, 3),
+        ]
+        for x1, y1, x2, y2 in lines:
+            p.drawLine(QPointF(cx + x1, cy + y1), QPointF(cx + x2, cy + y2))
+        _text(p, r.x() + 34, r.y() + 8.2, "清理资源", F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.55))
+
+    def _draw_settings_button(self, p: QPainter) -> None:
+        r = self._settings_rect()
+        hover = self._settings_hover
+        accent = (157, 184, 235)
+        top = _mix((24, 31, 51), (37, 48, 70), 0.35 + hover * 0.45)
+        bottom = _mix((16, 23, 40), (25, 35, 54), 0.25 + hover * 0.4)
+        _fill_round(p, r, 18, _grad(r, top, bottom, 90))
+        _stroke_round(p, r, 18, _col(accent, int(84 + hover * 110)), 1.05)
+        cx, cy = r.x() + 19, r.center().y() + 0.5
+        pen = QPen(_col(_mix(accent, TEXT, hover * 0.4)), 1.45)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), 4.7, 4.7)
+        for i in range(8):
+            a = i * math.pi / 4.0
+            p.drawLine(QPointF(cx + math.cos(a) * 5.0, cy + math.sin(a) * 5.0),
+                       QPointF(cx + math.cos(a) * 7.0, cy + math.sin(a) * 7.0))
+        _text(p, r.x() + 34, r.y() + 8.2, "设置", F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.55))
+
+    def _draw_window_button(self, p: QPainter, rect: QRectF, close: bool, hover: float) -> None:
+        if hover > 0.01:
+            base = DANGER if close else (42, 52, 76)
+            _fill_round(p, rect, 11, _col(base, int(hover * (225 if close else 205))))
+        glyph = _mix(MUTED, TEXT if (close and hover > 0.5) else TEXT, hover * 0.92)
+        if close and hover > 0.5:
+            glyph = TEXT
+        pen = QPen(_col(glyph), 1.55)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        cx, cy = rect.center().x(), rect.center().y()
+        if close:
+            p.drawLine(QPointF(cx - 5.2, cy - 5.2), QPointF(cx + 5.2, cy + 5.2))
+            p.drawLine(QPointF(cx + 5.2, cy - 5.2), QPointF(cx - 5.2, cy + 5.2))
+        else:
+            p.drawLine(QPointF(cx - 5.4, cy + 0.5), QPointF(cx + 5.4, cy + 0.5))
+
+    # ------------------------------------------------------------------ 实时账号条
+    def _draw_home_account_strip(self, p: QPainter, now: float) -> None:
+        rect = HOME_ACCOUNT_RECT
+        a1, a2 = self._accent(self._selected)
+        snapshot = self._account_snapshots.get(self._selected)
+        error = self._account_errors.get(self._selected, "")
+        _fill_round(p, rect, 22, _grad(rect,
+            _mix((23, 31, 51), a1, 0.055 if snapshot else 0.025),
+            _mix((15, 23, 41), a2, 0.04), 95))
+        p.save()
+        p.setClipPath(_round_path(rect, 22))
+        _glow(p, rect.x() + 74, rect.y() + 62, 180, a1, 34 if snapshot else 14)
+        _glow(p, rect.right() - 295, rect.y() + 118, 220, a2, 17 if snapshot else 7)
+        p.restore()
+        _stroke_round(p, rect, 22, _grad(rect, a1, (38, 49, 75), 10, 126 if snapshot else 67, 255), 1.15)
+
+        cy = rect.y() + 58
+        if snapshot is None:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_col(a1, 230))
+            p.drawEllipse(QPointF(rect.x() + 29, cy), 4, 4)
+            _text(p, rect.x() + 44, rect.y() + 20, "实时账号 · " + display_name(self._selected), F_STATUS_TITLE, TEXT)
+            detail = (
+                "打开并登录" + display_name(self._selected) + "官方启动器并进入首页，账号数据会自动显示在这里。"
+                if not error else "暂未取得实时数据：" + error + "  可在官方启动器首页加载后点右侧刷新。"
+            )
+            _text(p, rect.x() + 44, rect.y() + 50, detail, F_STATUS_DETAIL, TEXT_SOFT)
+            foot = "正在连接官方 SDK 接口…" if self._account_busy else (
+                "自动刷新周期：每 5 分钟 · 仅只读本机官方启动器会话"
+            )
+            _text(p, rect.x() + 44, rect.y() + 73, foot, F_INDICATOR, MUTED)
+            self._draw_home_refresh_button(p, a1)
+            return
+
+        d = snapshot.data
+        now_ms = int(time.time() * 1000)
+        energy = d.predicted_energy(now_ms)
+        cx = rect.x() + 39
+        circle = _rect(cx - 25, cy - 25, 50, 50)
+        _fill_round(p, circle, 25, _grad(circle, _mix(a1, (25, 36, 56), 0.42), (20, 29, 48), 60))
+        _stroke_round(p, circle, 25, _col(a1, 205), 1.6)
+        initial = (d.name or "?")[:1].upper()
+        _text_center(p, _rect(cx - 24, cy - 23, 48, 47), initial, F_BRAND, TEXT)
+        _text(p, rect.x() + 78, rect.y() + 13, d.name, F_BRAND, TEXT)
+        _text(p, rect.x() + 79, rect.y() + 50, "联觉等级 {}  ·  索拉等级 {}".format(d.level, d.world_level), F_LOCALE, _mix(a1, TEXT, 0.15))
+        _text(p, rect.x() + 79, rect.y() + 75, "特征码 " + str(d.player_id), F_STATUS_DETAIL, TEXT_SOFT)
+        p.setPen(QPen(QColor(54, 91, 112, 144), 1))
+        p.drawLine(QPointF(rect.x() + 286, rect.y() + 21), QPointF(rect.x() + 286, rect.bottom() - 21))
+
+        start_x = rect.x() + 302
+        col_w = (rect.width() - 396) / 4.0
+        self._draw_home_metric(p, start_x, rect.y() + 16, "energy", "结晶波片", format(energy, ","),
+                               "/ " + format(d.max_energy, ","),
+                               "波片已回满" if energy >= d.max_energy else (
+                                   _format_duration(d.energy_recover_time - now_ms) + "后回满"
+                                   if d.energy_recover_time > now_ms else "每 6 分钟恢复 1 点"),
+                               a1, 0)
+        self._draw_home_metric(p, start_x + col_w, rect.y() + 16, "stored", "结晶波频", format(d.store_energy, ","),
+                               "/ " + format(d.max_store_energy, ","), "溢出波片存储", (129, 224, 137), 1)
+        self._draw_home_metric(p, start_x + col_w * 2, rect.y() + 16, "liveness", "活跃度", format(d.liveness, ","),
+                               "/ " + format(d.liveness_max, ","),
+                               "今日活跃度已满" if d.liveness >= d.liveness_max else "每日活跃任务", (255, 211, 142), 2)
+        self._draw_home_metric(p, start_x + col_w * 3, rect.y() + 16, "battlepass",
+                               "先遣电台 · Lv." + str(d.battle_pass.level), format(d.battle_pass.week_exp, ","),
+                               "/ " + format(d.battle_pass.week_max_exp, ","), "本周经验", (244, 200, 143), 3)
+
+        if self._account_busy:
+            status, status_color = "● 正在向官方接口刷新实时数据…", a1
+        elif error:
+            status, status_color = "● 缓存快照 · 实时刷新失败：" + error, AMBER
+        elif snapshot.is_live:
+            next_sec = 300 - (time.time() - self._account_last_attempt)
+            status = "● 实时数据 · {} 更新 · 每 5 分钟自动刷新（下次约 {}）".format(snapshot.refreshed_at, _format_countdown(next_sec))
+            status_color = (118, 224, 188)
+        else:
+            status, status_color = "● 官方启动器缓存快照 · 等待实时刷新（每 5 分钟自动重试）", AMBER
+        status = _elide(p, status, F_BADGE, rect.width() - 422)
+        _text(p, start_x + 2, rect.y() + 86, status, F_BADGE, status_color)
+        self._draw_home_refresh_button(p, a1)
+
+    def _draw_home_metric(
+        self, p: QPainter, x: float, y: float, icon: str, label: str,
+        main: str, max_value: str, sub: str, accent: RGB, index: int,
+    ) -> None:
+        icon_rect = _rect(x, y + 17, 40, 40)
+        pix = self._metric_icons.get(icon)
+        if pix is not None:
+            p.drawPixmap(icon_rect.toRect(), pix)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_col(accent, 220))
+            p.drawEllipse(QPointF(x + 20, y + 37), 16, 16)
+        _text(p, x + 47, y + 2, label, F_LOCALE, _mix(accent, TEXT, 0.18))
+        _text(p, x + 46, y + 23, main, F_STAT_VALUE, _mix(accent, TEXT, 0.24) if index == 0 else TEXT)
+        p.setFont(F_STAT_VALUE)
+        mw = QFontMetrics(F_STAT_VALUE).horizontalAdvance(main)
+        _text(p, x + 51 + mw, y + 31, max_value, F_INDICATOR, MUTED)
+        _text(p, x + 47, y + 53, sub, F_INDICATOR, TEXT_SOFT)
+
+    def _draw_home_refresh_button(self, p: QPainter, accent: RGB) -> None:
+        r = HOME_REFRESH_RECT
+        hover = self._account_refresh_hover_anim
+        _fill_round(p, r, 23, _grad(r, _mix((24, 34, 54), accent, 0.12 + hover * 0.19), (17, 27, 44), 90))
+        _stroke_round(p, r, 23,
+                      _col(_mix(accent, TEXT, hover * 0.25), 70 if self._account_busy else int(122 + hover * 100)), 1.15)
+        cx, cy = r.center().x(), r.center().y()
+        pen = QPen(_col(_mix(accent, TEXT, 0.24 + hover * 0.25)), 1.9)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if self._account_busy:
+            angle = (self._now * 260.0) % 360.0
+            p.drawArc(QRectF(cx - 9, cy - 9, 18, 18), int(angle * 16), int(235 * 16))
+        else:
+            p.drawArc(QRectF(cx - 9, cy - 9, 18, 18), 42 * 16, 285 * 16)
+            a = math.radians(42)
+            px, py = cx + 9 * math.cos(a), cy + 9 * math.sin(a)
+            p.drawLine(QPointF(px - 5.5, py - 0.8), QPointF(px, py + 0.2))
+            p.drawLine(QPointF(px, py + 0.2), QPointF(px + 0.6, py - 5.4))
+        _text_center(p, _rect(r.x() - 2, r.bottom() + 2, r.width() + 4, 17),
+                     "刷新中" if self._account_busy else "刷新", F_BADGE, MUTED)
+
+    # ------------------------------------------------------------------ 服务器卡片
+    def _draw_card(self, p: QPainter, region: Region, rect: QRectF, now: float) -> None:
+        idx = self._index(region)
+        active = self._status is not None and self._status.is_ready and self._active_region() is region
+        selected = self._selected is region
+        hover = self._hover_anim[idx]
+        sel = self._select_anim[idx]
+        a1, a2 = self._accent(region)
+        info = self._status.for_region(region) if self._status and self._status.regions else None
+
+        top = _mix((23, 30, 49), (32, 41, 65), hover * 0.64)
+        bottom = _mix((15, 21, 36), (19, 27, 46), hover * 0.52)
+        top = _mix(top, a1, 0.035 + sel * 0.035 + (0.018 if active else 0))
+        bottom = _mix(bottom, a2, 0.022 + sel * 0.024)
+        path = _round_path(rect, 25)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_grad(rect, top, bottom, 90))
+        p.drawPath(path)
+
+        p.save()
+        p.setClipPath(path)
+        right_glow = int(14 + hover * 11 + sel * 32 + (20 if active else 0) + 6 * math.sin(now * 1.8 + idx))
+        _glow(p, rect.right() - 100, rect.top() + 150, 185, a1, right_glow)
+        _glow(p, rect.right() - 136, rect.top() + 80, 130, a2, int(sel * 22 + (15 if active else 0) + hover * 5))
+        sheen = _rect(rect.x() + 24, rect.y() + 1, rect.width() - 48, 2)
+        sg = QLinearGradient(sheen.left(), 0, sheen.right(), 0)
+        sheen_alpha = int(65 * (0.25 + sel * 0.5 + (0.3 if active else 0)))
+        sg.setColorAt(0.0, _col(a1, 0))
+        sg.setColorAt(0.5, _col(a1, sheen_alpha))
+        sg.setColorAt(1.0, _col(a1, 0))
+        p.fillRect(sheen, sg)
+        self._draw_emblem(p, rect.right() - 98, rect.top() + 176, a1, a2, active, selected, hover)
+        p.restore()
+
+        locale = "CN   /   官方服务器" if region is Region.CHINA else "GLOBAL   /   海外官方服务器"
+        title = display_name(region)
+        sub = "国服官方启动器  ·  中国大陆区" if region is Region.CHINA else "国际服官方启动器  ·  海外区"
+        _text(p, rect.x() + 30, rect.top() + 26, locale, F_LOCALE, _mix(a1, TEXT, 0.12 if selected else 0.28))
+        _text(p, rect.x() + 29, rect.top() + 52, title, F_CARD_TITLE, TEXT)
+        _text(p, rect.x() + 30, rect.top() + 126, sub, F_CARD_SUB, TEXT_SOFT)
+
+        self._draw_badge(p, rect, active, selected, a1, a2)
+        self._draw_redeem_pill(p, region, a1)
+
+        divider = _rect(rect.x() + 30, rect.top() + 170, rect.width() - 60, 1)
+        p.fillRect(divider, _grad(divider, (91, 117, 158), (91, 117, 158), 0, 72, 14))
+
+        version = (getattr(info, "game_version", "") or "--") if info else "--"
+        tier = self._get_launch_tier(region).upper() if info else "--"
+        size = _format_size(getattr(info, "game_bytes", 0) or 0) if info else "--"
+        stat_y = rect.top() + 182
+        self._draw_stat(p, rect.x() + 30, stat_y, "游戏版本", version, a1, selected)
+        self._draw_stat(p, rect.x() + rect.width() * 0.326, stat_y, "画质资源", tier, a1, selected)
+        self._draw_stat(p, rect.x() + rect.width() * 0.574, stat_y, "占用空间", size, a1, selected)
+        self._draw_integrity_summary(p, rect, region, a1)
+        self._draw_indicator(p, rect, active, selected, a1)
+        self._draw_launch_tier_selector(p, region, rect, info, a1, a2)
+
+        if active:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(_col(a1, 20), 9))
+            p.drawPath(path)
+            p.setPen(QPen(_col(a1, 35), 4.8))
+            p.drawPath(path)
+            p.setPen(QPen(_grad(rect, _mix(a1, TEXT, 0.08), _mix(a2, TEXT, 0.06), 24), 2.15))
+            p.drawPath(path)
+        elif selected:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(_col(a1, 15), 6))
+            p.drawPath(path)
+            p.setPen(QPen(_grad(rect, a1, a2, 24, 238, 225), 1.9))
+            p.drawPath(path)
+        else:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(_col(_mix((38, 48, 72), a1, hover * 0.58)), 1.15 + hover * 0.35))
+            p.drawPath(path)
+
+    def _draw_emblem(self, p: QPainter, cx: float, cy: float, a1: RGB, a2: RGB,
+                     active: bool, selected: bool, hover: float) -> None:
+        energy = 1.0 if active else (0.88 if selected else 0.52 + hover * 0.25)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_col(a1, int(55 + 60 * energy)), 1.15))
+        p.drawEllipse(QPointF(cx, cy), 70, 70)
+        p.setPen(QPen(_col(a2, int(30 + 38 * energy)), 1.0))
+        p.drawEllipse(QPointF(cx, cy), 57, 57)
+        arc_pen = QPen(_col(_mix(a1, a2, 0.3), int(150 + 95 * energy)), 5.0)
+        arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(arc_pen)
+        p.drawArc(QRectF(cx - 44, cy - 44, 88, 88), 130 * 16, 224 * 16)
+        inner = QPen(_col(a2, int(112 + 110 * energy)), 2.8)
+        inner.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(inner)
+        p.drawArc(QRectF(cx - 27, cy - 27, 54, 54), -71 * 16, 135 * 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_col(_mix(a2, TEXT, 0.22), int(160 + 85 * energy)))
+        p.drawEllipse(QPointF(cx, cy), 4.3, 4.3)
+        p.setBrush(_col(_mix(a2, TEXT, 0.2), int(130 + 110 * energy)))
+        p.drawEllipse(QPointF(cx + 64.1, cy - 31.9), 3.1, 3.1)
+        p.setBrush(_col(a1, int(100 + 105 * energy)))
+        p.drawEllipse(QPointF(cx - 65.5, cy + 35), 2, 2)
+        spark = QPen(_col(_mix(a2, TEXT, 0.3), int(190 * energy + 40)), 1.2)
+        spark.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(spark)
+        p.drawLine(QPointF(cx + 46, cy - 59), QPointF(cx + 46, cy - 49))
+        p.drawLine(QPointF(cx + 41, cy - 54), QPointF(cx + 51, cy - 54))
+
+    def _draw_badge(self, p: QPainter, rect: QRectF, active: bool, selected: bool, a1: RGB, a2: RGB) -> None:
+        if not active and not selected:
+            return
+        label = "当前生效" if active else "已选择"
+        p.setFont(F_BADGE)
+        text_w = QFontMetrics(F_BADGE).horizontalAdvance(label)
+        dot_allowance = 16 if active else 0
+        w = text_w + 26 + dot_allowance
+        badge = _rect(rect.right() - 25 - w, rect.top() + 24, w, 29)
+        if active:
+            _fill_round(p, badge, 14.5, _grad(badge, a1, a2, 12))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(218, 14, 21, 35))
+            p.drawEllipse(QPointF(badge.x() + 17, badge.y() + 14.5), 3.75, 3.75)
+            _text(p, badge.x() + 27 + dot_allowance - 4, badge.y() + 7.1, label, F_BADGE, (19, 23, 36))
+        else:
+            _fill_round(p, badge, 14.5, _col(a1, 28))
+            _stroke_round(p, badge, 14.5, _col(a1, 135), 1.0)
+            _text(p, badge.x() + 13, badge.y() + 7.1, label, F_BADGE, _mix(a1, TEXT, 0.25))
+
+    def _draw_redeem_pill(self, p: QPainter, region: Region, accent: RGB) -> None:
+        entry = self._redeems.get(region)
+        if entry is None:
+            return
+        r = self._redeem_rect(region)
+        idx = self._index(region)
+        hover = self._hover_redeem == idx
+        copied = self._copied_redeem == idx and self._now < self._copied_redeem_until
+        pill_accent = SUCCESS if copied else (AMBER if entry.expired else accent)
+        top = _mix((22, 29, 47), (38, 46, 66), 0.65 if hover else 0.28)
+        bottom = _mix((14, 20, 34), (25, 31, 48), 0.55 if hover else 0.2)
+        _fill_round(p, r, 12, _grad(r, top, bottom, 90))
+        _stroke_round(p, r, 12, _col(pill_accent, 175 if hover else 105), 1.0)
+        label = ("已复制 " if copied else "兑换码 ") + entry.code
+        sub = "已复制到剪贴板 · 游戏内粘贴兑换" if copied else entry.expires_text
+        _text(p, r.x() + 11, r.y() + 5.5, label, F_CODE, _mix(pill_accent, TEXT, 0.55))
+        _text(p, r.x() + 11, r.y() + 23.5, sub, F_CODE_EXPIRY, AMBER if entry.expired else TEXT_SOFT)
+        ix, iy = r.right() - 19, r.y() + 13
+        pen = QPen(_col(pill_accent, 235 if hover else 165), 1.3)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(QRectF(ix - 5.5, iy - 5.5, 8, 8))
+        p.drawRect(QRectF(ix - 2.5, iy - 2.5, 8, 8))
+
+    @staticmethod
+    def _draw_stat(p: QPainter, x: float, y: float, label: str, value: str, accent: RGB, selected: bool) -> None:
+        _text(p, x, y, label, F_STAT_LABEL, MUTED)
+        _text(p, x, y + 20, value, F_STAT_VALUE, _mix(TEXT, accent, 0.12 if selected else 0.02))
+
+    @staticmethod
+    def _integrity_state(report: TierReport | None) -> str:
+        if report is None:
+            return "校验中"
+        if not report.checked:
+            return "未校验" if not report.error else "校验失败"
+        if report.complete:
+            return "✓完整"
+        parts = []
+        if report.missing:
+            parts.append("缺{}项".format(report.missing))
+        if report.size_mismatch:
+            parts.append("大小不符{}项".format(report.size_mismatch))
+        if report.md5_mismatch:
+            parts.append("MD5不符{}项".format(report.md5_mismatch))
+        return " / ".join(parts) if parts else "不完整"
+
+    def _draw_integrity_summary(self, p: QPainter, rect: QRectF, region: Region, accent: RGB) -> None:
+        parts = [
+            tier.upper() + " " + self._integrity_state(self._integrity.get((region, tier)))
+            for tier in TIER_NAMES
+        ]
+        _text(p, rect.x() + 30, rect.top() + 238, "资源校验  ·  " + "    ".join(parts),
+              F_INDICATOR, _mix(accent, TEXT_SOFT, 0.45))
+
+    def _draw_indicator(self, p: QPainter, rect: QRectF, active: bool, selected: bool, accent: RGB) -> None:
+        cx, cy = rect.x() + 35, rect.top() + 284
+        if active and selected:
+            label, color = "当前生效  ·  已选择", _mix(accent, TEXT, 0.18)
+        elif active:
+            label, color = "当前生效  ·  未选择", _mix(accent, TEXT_SOFT, 0.35)
+        elif selected:
+            label, color = "已选择  ·  启动时自动切换到此版本", TEXT_SOFT
+        else:
+            label, color = "点击选择此版本", MUTED
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_col(accent if active else FAINT), 1.3))
+        p.drawEllipse(QPointF(cx, cy), 4.3, 4.3)
+        if selected:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_col(accent))
+            p.drawEllipse(QPointF(cx, cy), 4.6, 4.6)
+            tick = QPen(QColor(215, 12, 18, 30), 1.35)
+            tick.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(tick)
+            p.drawLine(QPointF(cx - 2.1, cy + 0.05), QPointF(cx - 0.45, cy + 1.7))
+            p.drawLine(QPointF(cx - 0.45, cy + 1.7), QPointF(cx + 2.4, cy - 1.5))
+        _text(p, rect.x() + 49, cy - 9.2, label, F_INDICATOR, color)
+
+    def _draw_launch_tier_selector(
+        self, p: QPainter, region: Region, rect: QRectF, info: RegionSnapshotInfo | None, a1: RGB, a2: RGB,
+    ) -> None:
+        if info is None:
+            return
+        rects = self._tier_rects(region)
+        offset = self._index(region) * 3
+        chosen = self._get_launch_tier(region)
+        _text(p, rects[0].x() - 57, rects[0].y() + 5.4, "启动档位", F_BADGE, MUTED)
+        for i, r in enumerate(rects):
+            tier = TIER_NAMES[i]
+            available = self._tier_available(region, tier)
+            report = self._integrity.get((region, tier))
+            incomplete = report is not None and report.checked and not report.complete
+            selected = available and chosen == tier
+            hover = self._tier_hover[offset + i]
+            if selected:
+                _fill_round(p, r, 9, _grad(r, _mix(a1, TEXT, 0.08 + hover * 0.12),
+                                           _mix(a2, TEXT, 0.04 + hover * 0.08), 12))
+                _text_center(p, _rect(r.x(), r.y(), r.width() - 15, r.height()), tier.upper(), F_BADGE, (13, 22, 35))
+                tx, ty = r.right() - 10.5, r.center().y()
+                for pen in (QPen(QColor(150, 10, 18, 30), 3.4), QPen(_col(SUCCESS), 1.9)):
+                    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    p.setPen(pen)
+                    p.drawLine(QPointF(tx - 2.6, ty + 0.1), QPointF(tx - 0.8, ty + 1.9))
+                    p.drawLine(QPointF(tx - 0.8, ty + 1.9), QPointF(tx + 2.7, ty - 2.1))
+            elif available:
+                c = _mix((22, 31, 51), a1, 0.10 + hover * 0.14)
+                _fill_round(p, r, 9, _col(c, int(210 + hover * 35)))
+                _stroke_round(p, r, 9, _col(a1, int(105 + hover * 120)), 1.0)
+                _text_center(p, r, tier.upper(), F_BADGE, _mix(a1, TEXT, 0.2 + hover * 0.3))
+            else:
+                _fill_round(p, r, 9, QColor(18, 25, 42))
+                border = _col(AMBER, int(120 + hover * 110)) if incomplete else _col(_mix((48, 59, 83), AMBER, hover * 0.35))
+                _stroke_round(p, r, 9, border, 1.0)
+                _text_center(p, r, tier.upper(), F_BADGE,
+                             (150, 166, 190) if hover > 0.1 else (83, 99, 127))
+                if incomplete:
+                    _text(p, r.right() - 10, r.y() + 4.5, "!", F_BADGE, AMBER)
+
+    # ------------------------------------------------------------------ 底部区域
+    def _draw_status_panel(self, p: QPainter, pres: Presentation, now: float) -> None:
+        rect = STATUS_RECT
+        _fill_round(p, rect, 20, _grad(rect, (19, 27, 46), (13, 20, 36), 90))
+        _stroke_round(p, rect, 20, QColor(38, 49, 75), 1.1)
+        cx, cy = rect.x() + 30, rect.y() + 29
+        if pres.pulse:
+            wave = (now * 1.1) % 1.0
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(_col(pres.accent, int(90 * (1 - wave))), 1.3))
+            p.drawEllipse(QPointF(cx, cy), 7 + wave * 9, 7 + wave * 9)
+        _glow(p, cx, cy, 21, pres.accent, 78 if pres.pulse else 48)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_col(pres.accent))
+        p.drawEllipse(QPointF(cx, cy), 4.3, 4.3)
+        text_x = rect.x() + 51
+        _text(p, text_x, rect.y() + 13, pres.status_title, F_STATUS_TITLE, TEXT)
+        detail = _elide(p, pres.status_detail or "", F_STATUS_DETAIL, rect.width() - 51 - 14)
+        _text(p, text_x, rect.y() + 40, detail, F_STATUS_DETAIL, TEXT_SOFT)
+
+    def _draw_primary_button(self, p: QPainter, pres: Presentation, now: float) -> None:
+        rect = PRIMARY_RECT
+        enabled = pres.enabled and not self._busy
+        hover = self._button_hover if enabled else 0.0
+        press = self._button_press if self._press_button else 0.0
+        if enabled:
+            _glow(p, rect.center().x(), rect.center().y() + 8, 218, pres.accent,
+                  45 + hover * 35 + 7 * math.sin(now * 2.0))
+        draw_rect = _rect(rect.x(), rect.y() + press * 1.6, rect.width(), rect.height())
+        path = _round_path(draw_rect, 19)
+        if enabled:
+            c1 = _mix(pres.button_a, TEXT, hover * 0.14)
+            c2 = _mix(pres.button_b, TEXT, hover * 0.10)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_grad(draw_rect, c1, c2, 12))
+            p.drawPath(path)
+            p.save()
+            p.setClipPath(path)
+            gloss = _rect(draw_rect.x(), draw_rect.y(), draw_rect.width(), draw_rect.height() * 0.52)
+            p.fillRect(gloss, _grad(gloss, TEXT, TEXT, 90, 52, 0))
+            p.restore()
+            _text_center(p, draw_rect, pres.button_text, F_BUTTON, (15, 22, 36))
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_grad(draw_rect, (25, 33, 53), (18, 25, 42), 90))
+            p.drawPath(path)
+            _stroke_round(p, draw_rect, 19, QColor(43, 55, 81), 1.1)
+            _text_center(p, draw_rect, pres.button_text, F_BUTTON, (113, 127, 153))
+        tier = self._get_launch_tier(self._selected) if self._status else "uhd"
+        hint = "直启 -krqlv=" + tier + "  ·  左起：预下载 / 启动器（绿勾=已备齐）"
+        _text_center(p, _rect(BASE_W - 500, rect.bottom() + 8, 456, 20), hint, F_FOOTER, MUTED)
+
+    def _draw_predownload_button(self, p: QPainter, pres: Presentation, now: float) -> None:
+        if not self._predownload_visible:
+            return
+        enabled = pres.predownload_enabled and not self._busy
+        hover = self._predownload_hover if enabled else 0.0
+        press = self._predownload_press if self._press_predownload else 0.0
+        r = PREDownload_RECT
+        cx, cy = r.center().x(), r.center().y() + press * 1.6
+        radius = 27.0
+        _glow(p, cx, cy, radius + 16, pres.accent, 34 + hover * 28)
+        top = _mix((24, 32, 53), pres.button_a, 0.18 + hover * 0.14)
+        bottom = _mix((17, 24, 42), pres.button_b, 0.12 + hover * 0.1)
+        circle = _rect(cx - radius, cy - radius, radius * 2, radius * 2)
+        _fill_round(p, circle, radius, _grad(circle, top, bottom, 90))
+        _stroke_round(p, circle, radius, _col(_mix(pres.button_a, TEXT, hover * 0.2), int(150 + hover * 80)), 1.4)
+        icon_color = _mix(pres.button_a, TEXT, 0.5 + hover * 0.25) if enabled else (104, 119, 146)
+        pen = QPen(_col(icon_color), 2.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.drawLine(QPointF(cx, cy - 12), QPointF(cx, cy + 4))
+        p.drawLine(QPointF(cx - 8, cy - 4), QPointF(cx, cy + 4))
+        p.drawLine(QPointF(cx + 8, cy - 4), QPointF(cx, cy + 4))
+        pen.setWidthF(2.2)
+        p.setPen(pen)
+        p.drawLine(QPointF(cx - 10, cy + 11), QPointF(cx + 10, cy + 11))
+        if self._predownload_complete:
+            bx, by, br = cx + 19, cy + 18, 10
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_col(SUCCESS))
+            p.drawEllipse(QPointF(bx, by), br, br)
+            p.setPen(QPen(QColor(18, 24, 40), 1.6))
+            p.drawEllipse(QPointF(bx, by), br, br)
+            tick = QPen(TEXT, 2.4)
+            tick.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(tick)
+            p.drawLine(QPointF(bx - 4.5, by), QPointF(bx - 1, by + 3.6))
+            p.drawLine(QPointF(bx - 1, by + 3.6), QPointF(bx + 5, by - 3.6))
+
+    def _draw_launcher_button(self, p: QPainter) -> None:
+        r = LAUNCHER_RECT
+        hover = self._launcher_hover
+        running = self._status is not None and self._status.launcher_running
+        accent = DANGER if running else SUCCESS
+        top = _mix((24, 31, 51), (70, 42, 50) if running else (36, 58, 50), 0.35 + hover * 0.45)
+        bottom = _mix((16, 23, 40), (48, 30, 38) if running else (24, 40, 36), 0.25 + hover * 0.4)
+        _fill_round(p, r, r.height() / 2, _grad(r, top, bottom, 90))
+        _stroke_round(p, r, r.height() / 2, _col(accent, int(92 + hover * 112)), 1.05)
+        cx, cy = r.x() + 23, r.center().y() + 1
+        glyph = _col(_mix(accent, TEXT, hover * 0.35))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glyph)
+        if running:
+            p.drawRect(QRectF(cx - 5.5, cy - 5.5, 11, 11))
+        else:
+            poly = [QPointF(cx - 5, cy - 6.5), QPointF(cx - 5, cy + 6.5), QPointF(cx + 6.5, cy)]
+            p.drawPolygon(poly)
+        _text(p, r.x() + 42, r.y() + 17.2, "关闭启动器" if running else "启动启动器",
+              F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.5))
+
+    def _draw_footer(self, p: QPainter) -> None:
+        dot_color = SUCCESS if self._update_badge else AMBER
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(*dot_color, 220 if self._update_badge else 156))
+        p.drawEllipse(QPointF(47.5, 738.5), 2.5, 2.5)
+        showing_notice = bool(self._notice) and self._now < self._notice_until
+        footer = self._notice if showing_notice else (
+            self._update_hint or "启动即自动核对官方版本  ·  更新由本软件完成"
+        )
+        footer = _elide(p, footer, F_FOOTER, 900)
+        footer_color = (
+            _mix(SUCCESS, TEXT_SOFT, 0.25) if showing_notice and not getattr(self, "_notice_error", False)
+            else (DANGER if showing_notice else (_mix(SUCCESS, TEXT_SOFT, 0.35) if self._update_badge else MUTED))
+        )
+        _text(p, 58, 730, footer, F_FOOTER, footer_color)
+        _text_right(p, BASE_W - 44, 730, "←  →  选择      Enter  启动      F5  刷新状态与账号", F_FOOTER, MUTED)
+
+    # ------------------------------------------------------------------ 命中测试与交互
+    def _hit(self, x: float, y: float) -> str:
+        pt = QPointF(x, y)
+        if CLOSE_RECT.contains(pt):
+            return "close"
+        if MIN_RECT.contains(pt):
+            return "min"
+        if PURE_RECT.contains(pt):
+            return "pure"
+        if self._cards_hidden:
+            return "drag" if y < 104 else "none"
+        if self._pill_rect().contains(pt):
+            return "pill"
+        if self._gacha_rect().contains(pt) and not self._busy:
+            return "gacha"
+        if self._settings_rect().contains(pt) and not self._busy:
+            return "settings"
+        if self._cleanup_rect().contains(pt) and not self._busy:
+            return "cleanup"
+        if HOME_REFRESH_RECT.contains(pt) and not self._account_busy:
+            return "account_refresh"
+        pres = self._build_presentation()
+        if PRIMARY_RECT.contains(pt) and pres.enabled:
+            return "primary"
+        if self._predownload_visible and PREDownload_RECT.contains(pt) and pres.predownload_enabled:
+            return "predownload"
+        if LAUNCHER_RECT.contains(pt) and not self._busy:
+            return "launcher"
+        for region in (Region.CHINA, Region.GLOBAL):
+            if self._redeems.get(region) is not None and self._redeem_rect(region).contains(pt) and not self._busy:
+                return "redeem:" + region.value
+            for i, r in enumerate(self._tier_rects(region)):
+                if r.contains(pt):
+                    return "tier:{}:{}".format(region.value, TIER_NAMES[i])
+        if CN_RECT.contains(pt):
+            return "card:cn"
+        if GL_RECT.contains(pt):
+            return "card:global"
+        return "drag" if y < 104 else "none"
 
     def mouseMoveEvent(self, event):  # noqa: N802
+        pos = event.position()
+        self._hover_card = -1 if self._cards_hidden else (0 if CN_RECT.contains(pos) else (1 if GL_RECT.contains(pos) else -1))
+        self._hover_close = CLOSE_RECT.contains(pos)
+        self._hover_min = MIN_RECT.contains(pos)
+        self._hover_pure = PURE_RECT.contains(pos)
+        self._hover_gacha = not self._cards_hidden and self._gacha_rect().contains(pos) and not self._busy
+        self._hover_settings = not self._cards_hidden and self._settings_rect().contains(pos) and not self._busy
+        self._hover_cleanup = not self._cards_hidden and self._cleanup_rect().contains(pos) and not self._busy
+        self._hover_launcher = not self._cards_hidden and LAUNCHER_RECT.contains(pos) and not self._busy
+        self._hover_account_refresh = HOME_REFRESH_RECT.contains(pos) and not self._account_busy
+        self._hover_redeem = -1
+        if not self._cards_hidden and not self._busy:
+            for idx, region in enumerate((Region.CHINA, Region.GLOBAL)):
+                if self._redeems.get(region) is not None and self._redeem_rect(region).contains(pos):
+                    self._hover_redeem = idx
+                    break
+        self._hover_tier = -1
+        if not self._cards_hidden and not self._busy:
+            for reg_idx, region in enumerate((Region.CHINA, Region.GLOBAL)):
+                for i, r in enumerate(self._tier_rects(region)):
+                    if r.contains(pos):
+                        self._hover_tier = reg_idx * 3 + i
+                        break
+        pres = self._build_presentation()
+        self._hover_button = PRIMARY_RECT.contains(pos) and pres.enabled
+        self._hover_predownload = self._predownload_visible and PREDownload_RECT.contains(pos) and pres.predownload_enabled
+        if not self._hover_button:
+            self._press_button = False
+        if not self._hover_predownload:
+            self._press_predownload = False
+        interactive = (
+            self._hover_button or self._hover_predownload or self._hover_gacha or self._hover_launcher
+            or self._hover_settings or self._hover_cleanup or self._hover_pure or self._hover_redeem >= 0
+            or self._hover_account_refresh or self._hover_tier >= 0 or self._hover_card >= 0
+            or self._hover_close or self._hover_min
+        )
+        if interactive:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif pos.y() < 104:
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
         if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
-            event.accept()
+        event.accept()
+
+    def mouseLeaveEvent(self, event):  # noqa: N802
+        self._hover_card = -1
+        self._hover_redeem = -1
+        self._hover_tier = -1
+        self._hover_button = self._hover_predownload = False
+        self._press_button = self._press_predownload = False
+        super().mouseLeaveEvent(event)
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
             return
-        super().mouseMoveEvent(event)
+        pos = event.position()
+        hit = self._hit(pos.x(), pos.y())
+        if hit == "primary":
+            self._press_button = True
+        elif hit == "predownload":
+            self._press_predownload = True
+        elif pos.y() < 104 and hit not in ("close", "min", "pure", "gacha", "settings", "cleanup", "pill"):
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        event.accept()
 
     def mouseReleaseEvent(self, event):  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        pos = event.position()
         self._drag_offset = None
-        super().mouseReleaseEvent(event)
+        self._press_button = False
+        self._press_predownload = False
+        hit = self._hit(pos.x(), pos.y())
+        if hit == "close":
+            self.hide()
+        elif hit == "min":
+            self.showMinimized()
+        elif hit == "pure":
+            self._cards_hidden = not self._cards_hidden
+            self.update()
+        elif hit == "gacha":
+            self._on_gacha()
+        elif hit == "settings":
+            self._open_settings()
+        elif hit == "cleanup":
+            self._on_cleanup()
+        elif hit == "account_refresh":
+            self._refresh_accounts()
+            self._flash("正在刷新实时账号数据…")
+        elif hit == "primary" and PRIMARY_RECT.contains(pos):
+            self._on_primary()
+        elif hit == "predownload" and PREDownload_RECT.contains(pos):
+            self._on_predownload()
+        elif hit == "launcher":
+            self._on_launcher()
+        elif hit.startswith("redeem:"):
+            region = Region.CHINA if hit.endswith("cn") else Region.GLOBAL
+            self._copy_redeem(region)
+        elif hit.startswith("tier:"):
+            _, key, tier = hit.split(":")
+            self._select_launch_tier(Region.CHINA if key == "cn" else Region.GLOBAL, tier)
+        elif hit.startswith("card:"):
+            self._select(Region.CHINA if hit.endswith("cn") else Region.GLOBAL)
+        event.accept()
 
     def keyPressEvent(self, event):  # noqa: N802
         key = event.key()
@@ -718,5 +1731,165 @@ class MainWindow(QWidget):
             self._on_primary()
         elif key == Qt.Key.Key_F5:
             self._refresh(True)
+            self._refresh_accounts()
         else:
             super().keyPressEvent(event)
+
+    def closeEvent(self, event):  # noqa: N802
+        if not self._allow_close and self._tray is not None and self._tray.isVisible():
+            event.ignore()
+            self.hide()
+            return
+        if self._tray is not None:
+            self._tray.hide()
+        event.accept()
+
+    # ------------------------------------------------------------------ 业务动作
+    def _select(self, region: Region) -> None:
+        self._selected = region
+        self._user_selected = True
+        if self._status is not None:
+            self.update()
+        self._refresh_accounts()
+
+    def _copy_redeem(self, region: Region) -> None:
+        entry = self._redeems.get(region)
+        if entry is None:
+            return
+        QApplication.clipboard().setText(entry.code, QClipboard.Mode.Clipboard)
+        self._copied_redeem = self._index(region)
+        self._copied_redeem_until = self._now + 2.5
+        self._flash("已复制兑换码：" + entry.code)
+        self.update()
+
+    def _select_launch_tier(self, region: Region, tier: str) -> None:
+        if tier not in TIER_NAMES:
+            return
+        self._launch_tiers[region] = tier
+        if self._settings is None:
+            self._settings = AppSettings.from_options(ManagerOptions.defaults())
+        if region is Region.CHINA:
+            self._settings.china_launch_tier = tier
+        else:
+            self._settings.global_launch_tier = tier
+        try:
+            AppSettingsStore.write_file(ManagerOptions.create_unconfigured_defaults(), self._settings)
+        except Exception as exc:  # noqa: BLE001
+            self._flash("保存启动档位失败：" + str(exc), error=True)
+        self._flash(display_name(region) + "启动档位已设为 " + tier.upper())
+        self.update()
+
+    def _on_primary(self) -> None:
+        status = self._status
+        if status is None:
+            return
+        self._busy = True
+        self._busy_text = "正在处理…"
+        self._busy_detail = "请稍候，不要关闭工具或运行中的程序。"
+        self.update()
+
+        def done(result):
+            self._busy = False
+            self._status = result
+            self.update()
+            self._flash("已请求启动：" + display_name(self._selected))
+
+        def failed(message):
+            self._busy = False
+            self._refresh(False)
+            self._show_error(message)
+
+        def work():
+            if status.game_running:
+                self._manager.terminate_game_processes(1500)
+                return self._manager.inspect(False)
+            region = self._selected
+            tier = self._launch_tiers.get(region)
+            if not status.is_ready:
+                if not status.can_migrate:
+                    raise RuntimeError(status.detail or "当前目录未就绪，无法启动。")
+                self._manager.migrate(region)
+                self._manager.launch_game_direct(region, tier)
+                return self._manager.inspect(False)
+            fresh = self._manager.inspect(False)
+            if (fresh.active_key or "").lower() != region_key(region):
+                self._manager.switch_to(region)
+            self._manager.launch_game_direct(region, tier)
+            return self._manager.inspect(False)
+
+        self._run_bg(work, done, failed)
+
+    def _on_launcher(self) -> None:
+        status = self._status
+        if status is None:
+            return
+        if status.launcher_running:
+            self._run_bg(
+                lambda: self._manager.terminate_launcher_processes(1000),
+                lambda _r: (self._flash("官方启动器已关闭"), self._refresh(False)),
+                self._show_error,
+            )
+            return
+        region = self._selected
+
+        def work():
+            fresh = self._manager.inspect(False)
+            if (fresh.active_key or "").lower() != region_key(region):
+                self._manager.switch_to(region)
+            self._manager.launch_official(region)
+            return self._manager.inspect(False)
+
+        self._run_bg(work, lambda s: (setattr(self, "_status", s), self.update(), self._flash("已请求启动官方启动器")), self._show_error)
+
+    def _on_predownload(self) -> None:
+        try:
+            from ..gameupdate import PredownloadController
+        except ImportError:
+            self._flash("预下载模块正在复刻中")
+            return
+        self._busy = True
+        self._busy_text = "正在准备预下载…"
+        self.update()
+        region = self._selected
+
+        def work():
+            PredownloadController.start(region)
+            return True
+
+        def done(_r):
+            self._busy = False
+            self._flash("预下载已开始")
+            self.update()
+
+        def failed(msg):
+            self._busy = False
+            self._show_error(msg)
+
+        self._run_bg(work, done, failed)
+
+    def _on_gacha(self) -> None:
+        try:
+            from .gacha_dialog import GachaDialog
+        except ImportError:
+            self._flash("抽卡档案模块正在复刻中")
+            return
+        GachaDialog(self._selected, self).exec()
+
+    def _on_cleanup(self) -> None:
+        try:
+            from .cleanup_dialog import CleanupDialog
+        except ImportError:
+            self._flash("资源清理模块正在复刻中")
+            return
+        CleanupDialog(self._selected, self).exec()
+
+    def _open_settings(self) -> None:
+        initial = self._settings
+        if initial is None:
+            initial = AppSettings.from_options(ManagerOptions.defaults())
+            initial.china_launch_tier = ""
+            initial.global_launch_tier = ""
+        dialog = SettingsDialog(initial, self)
+        if dialog.exec() == SettingsDialog.DialogCode.Accepted:
+            self._flash("设置已保存")
+            self._refresh(True)

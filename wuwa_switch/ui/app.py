@@ -25,7 +25,7 @@ def run_gui(argv: list[str] | None = None, preview_path: str | None = None) -> i
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()
     app.setQuitOnLastWindowClosed(not tray_available)
 
-    window = MainWindow(initial_sizes=preview_path is None)
+    window = MainWindow(initial_sizes=True)
     window.show()
 
     if preview_path:
@@ -36,5 +36,5 @@ def run_gui(argv: list[str] | None = None, preview_path: str | None = None) -> i
             finally:
                 app.quit()
 
-        QTimer.singleShot(2600, _grab)
+        QTimer.singleShot(4500, _grab)
     return app.exec()
