@@ -478,6 +478,34 @@ class MainWindow(QWidget):
             )
         except ImportError:
             pass
+        self._start_update_check()
+
+    def _start_update_check(self) -> None:
+        try:
+            from .. import gameupdate
+        except ImportError:
+            return
+        self._update_seq = getattr(self, "_update_seq", 0) + 1
+        seq = self._update_seq
+        region = self._selected
+        last_visible = self._predownload_visible
+
+        def work():
+            return gameupdate.check(region, self._status, ManagerOptions.defaults(), last_visible)
+
+        def done(info):
+            if seq != getattr(self, "_update_seq", 0):
+                return
+            self._update_hint = info.hint
+            self._update_badge = info.badge
+            self._local_version = info.local_version
+            self._live_version = info.live_version
+            self._update_check_done = True
+            self._predownload_visible = info.predownload_visible
+            self._predownload_complete = info.predownload_complete
+            self.update()
+
+        self._run_bg(work, done, lambda _msg: None, show_error=False)
 
     def _redeem_loaded(self, entries) -> None:
         self._redeems = dict(entries or {})
@@ -1751,6 +1779,7 @@ class MainWindow(QWidget):
         if self._status is not None:
             self.update()
         self._refresh_accounts()
+        self._start_update_check()
 
     def _copy_redeem(self, region: Region) -> None:
         entry = self._redeems.get(region)
@@ -1778,6 +1807,7 @@ class MainWindow(QWidget):
             self._flash("保存启动档位失败：" + str(exc), error=True)
         self._flash(display_name(region) + "启动档位已设为 " + tier.upper())
         self.update()
+        self._start_update_check()
 
     def _on_primary(self) -> None:
         status = self._status
