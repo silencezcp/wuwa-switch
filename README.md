@@ -1,5 +1,18 @@
 ﻿# 鸣潮 · 双服切换台
 
+> **当前主程序：Python 版（v1.1.0 起）** —— 已转为 Python + PySide6，使用 PyAppify 打包，通过 Gitee 仓库标签自动更新。
+>
+> - **本机客户端**：`E:\WuWa Switch\WuWa-Switch.exe`（PyAppify 启动器，同目录有 `pyappify.yml` 与 `data\`）。启动器会检查 `https://gitee.com/silence95/WuWa-Switch.git` 的版本标签，正式版自动更新；也可在「更改版本…」中切换或降级到历史版本。
+> - **数据兼容**：Python 版继续使用 `E:\WuWa Switch` 下的 `settings.json`、`state.json` 与 `logs\manager.log`，与原 C# 版共用同一套配置和受管目录。
+> - **已迁移功能**：双服卡片与切换、首次整理、目录修复、还原、直接启动游戏（`-krqlv`）、启动/关闭官方启动器、关闭游戏会话进程、路径设置（含客户端自动识别）、托盘常驻，以及命令行 `status` / `switch` / `migrate` / `repair` / `restore` / `launch` / `launcher` / `kill-game` / `kill-launcher`。
+> - **开发与打包**（Python 3.12.10）：
+>   - 界面：`.venv\Scripts\python.exe main.py`；命令行：`.venv\Scripts\python.exe main.py status`；测试：`.venv\Scripts\python.exe -m pytest`
+>   - 发布：`powershell -ExecutionPolicy Bypass -File build.ps1`（测试 → 源码变化时版本补丁号 +0.0.1 → 提交/打标签/推送 → PyAppify 打包 → 部署到 `E:\WuWa Switch` → 上传 `WuWa-Switch.exe` 与便携包到 Gitee Release）
+>   - 打包配置见 `pyappify.yml`：更新源 `git_url` 指向 Gitee 仓库，版本 = git 标签 `vX.Y.Z`。
+> - **后续迁移中**：资源下载/校验/预下载、抽卡档案与 WebDAV 云同步、账号状态、兑换码、画质清理、背景动图；原 C# 源码保留在 `src/` 供对照（旧的 C# 构建脚本已被 Python 版 `build.ps1` 取代）。
+>
+> 以下为原 C# 版（v1.0.x）使用说明，界面布局、路径与操作方式仍适用于 Python 版。
+
 一个本机运行的原生 Windows 界面，用来在 **国服** 与 **国际服** 之间手动选择，自动切换唯一的当前目录入口，并**直接启动游戏主程序**。需要校验、更新时，也可以从同一界面打开对应的官方启动器。右上角 **设置** 可手动指定两服的客户端文件夹与启动器文件夹，并自动扫描实际安装的 **UHD / HD / SD** 档位；**主页直接嵌入实时账号状态**，每 5 分钟自动刷新；右上角 **眼睛图标** 可一键隐藏全部卡片、只显示原分辨率高清动图；两张服务器卡片右上角各自显示最近的有效**兑换码**（点击复制）；顶部 **「清理资源」** 可按服务器与档位删除 SD / HD / UHD 资源释放空间；内置的 **抽卡档案** 可读取官方唤取记录、长期保存在本机，并支持 JSON 导入导出。
 
 > 非官方本地目录管理工具。不修改官方启动器程序或游戏二进制，不代理登录，不拦截下载，不注入游戏进程。

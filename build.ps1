@@ -1,98 +1,189 @@
-﻿$ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
-$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path -LiteralPath $csc)) { throw "Cannot find the built-in C# compiler: $csc" }
-$python = 'D:\Program Files\Python38\python.exe'
-if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
-$build = Join-Path $root 'build'
-$dist = Join-Path $root 'dist'
-$live = 'E:\WuWa Switch'
-New-Item -ItemType Directory -Path $build, $dist -Force | Out-Null
-
-$processNames = @(
-    'WuWa Switch', 'WuWaSwitch', 'WuWaCli', 'WuWaSwitch.Tests',
-    'Wuthering Waves', 'Client-Win64-Shipping', 'KRSDKExternal', 'KRWebClient', 'KRWebRender',
-    'launcher', 'launcher_main', 'launcher_updater', 'KRInstallExternal', 'KRLauncherUpdater', 'uninst'
+﻿#requires -Version 5.1
+# 构建与发布 Python 版 WuWa Switch：
+#   测试 -> 版本号（源码变化 +0.0.1）-> 提交/打标签/推送到 Gitee -> pyappify 打包 ->
+#   部署到 E:\WuWa Switch -> 上传 launcher exe 与便携包到 Gitee Release。
+# 用法：powershell -ExecutionPolicy Bypass -File .\build.ps1 [-Version x.y.z] [-SkipTests] [-SkipDeploy] [-SkipPublish] [-NoBump]
+param(
+    [string]$Version = '',
+    [switch]$SkipTests,
+    [switch]$SkipDeploy,
+    [switch]$SkipPublish,
+    [switch]$NoBump
 )
-function Stop-AllRelatedProcesses {
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$live = 'E:\WuWa Switch'
+
+$python = Join-Path $root '.venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $python)) { $python = 'C:\Users\silence\AppData\Local\Programs\Python\Python312\python.exe' }
+if (-not (Test-Path -LiteralPath $python)) { throw 'Python 3.12.10 not found' }
+
+$builder = $null
+foreach ($candidate in @($env:PYAPPIFY_BUILDER, (Join-Path $root 'tools\bin\pyappify-builder.exe'), 'D:\dsh_workspace\ok_py\pyappify-builder.exe')) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate)) { $builder = $candidate; break }
+}
+if (-not $builder) { throw 'pyappify-builder.exe not found (set PYAPPIFY_BUILDER)' }
+
+$launcher = $null
+foreach ($candidate in @($env:PYAPPIFY_LAUNCHER, (Join-Path $root 'tools\bin\pyappify.exe'), 'D:\dsh_workspace\ok_py\tools\pyappify.exe')) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate)) { $launcher = $candidate; break }
+}
+if (-not $launcher) { throw 'pyappify.exe launcher not found (set PYAPPIFY_LAUNCHER)' }
+
+$dist = Join-Path $root 'dist'
+$out = Join-Path $dist 'pyappify'
+
+# 定位 git（某些 PowerShell 环境的 PATH 不含 Git for Windows）
+$git = $null
+$gitCommand = Get-Command git -ErrorAction SilentlyContinue
+if ($gitCommand) { $git = $gitCommand.Source }
+if (-not $git) {
+    $gitCandidates = @('C:\Program Files\Git\bin\git.exe', 'C:\Program Files\Git\cmd\git.exe')
+    $gitGlobRoots = @(
+        'D:\Program Files\WorkBuddy\versions\*\resources\vendor\PortableGit\mingw64\bin\git.exe',
+        'C:\Users\silence\.workbuddy\binaries\PortableGit\versions\*\mingw64\bin\git.exe',
+        'C:\Users\silence\.workbuddy\binaries\PortableGit\versions\*\bin\git.exe'
+    )
+    foreach ($pattern in $gitGlobRoots) {
+        $gitCandidates += @(Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    foreach ($candidate in $gitCandidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { $git = $candidate; break }
+    }
+}
+if ($git) { $env:PATH = (Split-Path -Parent $git) + ';' + $env:PATH }
+
+function Stop-SwitchProcesses {
+    # 只结束后台切换台自身，不结束游戏、官方启动器或更新器。
+    $names = @('WuWa-Switch', 'WuWaSwitch', 'WuWa Switch', 'WuWaCli')
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
-        $alive = Get-Process -Name $processNames -ErrorAction SilentlyContinue
+        $alive = Get-Process -Name $names -ErrorAction SilentlyContinue
         if (-not $alive) { return }
         foreach ($p in $alive) {
             try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
         }
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 400
     }
 }
 
 Push-Location $root
 try {
-    Stop-AllRelatedProcesses
+    Stop-SwitchProcesses
 
-    # Bump patch version by 0.0.1 whenever source assets changed since the last build.
-    $stamp = Join-Path $root '.build-stamp'
+    # ---- 源码哈希与版本号
     $sourceFiles = @()
-    $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'src') -File | Where-Object { $_.Name -ne 'AssemblyInfo.cs' }
-    $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'assets') -File | Where-Object { $_.Name -in @('wuwa-logo.png', 'app.ico', 'app-icon.png') }
-    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'tools\make_icon.py')
+    $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'wuwa_switch') -Recurse -File -Filter *.py
+    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'main.py'), (Join-Path $root 'requirements.txt'), (Join-Path $root 'pyappify.yml')
+    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\app-icon.png'), (Join-Path $root 'assets\app.ico'), (Join-Path $root 'assets\wuwa-logo.png')
     $hashText = ($sourceFiles | Sort-Object FullName | ForEach-Object {
         $_.FullName.ToLowerInvariant() + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
     }) -join "`n"
-    $hash = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($hashText))) -Algorithm SHA256).Hash
-    if (Test-Path -LiteralPath $stamp) {
-        $previous = (Get-Content -LiteralPath $stamp -Raw).Trim()
-        if ($previous -ne $hash) { & $python tools\bump_version.py }
-        else { & $python tools\bump_version.py --sync-only }
+    $sourceHash = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($hashText))) -Algorithm SHA256).Hash
+    $stamp = Join-Path $root '.build-stamp'
+    $hasStamp = Test-Path -LiteralPath $stamp
+    if ($Version) {
+        [IO.File]::WriteAllText((Join-Path $root 'VERSION'), $Version + "`n", $utf8NoBom)
+        Write-Host "Version set to $Version"
+    } elseif (-not $NoBump) {
+        if ($hasStamp -and ((Get-Content -LiteralPath $stamp -Raw).Trim() -eq $sourceHash)) {
+            & $python tools\bump_version.py --sync-only | Out-Null
+        } elseif ($hasStamp) {
+            & $python tools\bump_version.py | Out-Null
+        } else {
+            & $python tools\bump_version.py --sync-only | Out-Null
+        }
+        if ($LASTEXITCODE -ne 0) { throw 'Version bump failed' }
     }
-    else { & $python tools\bump_version.py --sync-only }
-    if ($LASTEXITCODE -ne 0) { throw 'Version bump failed' }
-    [IO.File]::WriteAllText($stamp, $hash)
-    $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
-    Write-Host "Version: $version"
+    [IO.File]::WriteAllText($stamp, $sourceHash)
+    $currentVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
+    $tag = "v$currentVersion"
+    Write-Host "Version: $currentVersion ($tag)"
 
-    & $python tools\make_icon.py
-    if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
-
-    $common = @('/nologo', '/optimize+', '/platform:x64', '/codepage:65001')
-    & $csc @common /target:exe /out:build\WuWaCli.exe /r:System.Core.dll /r:System.Security.dll /r:System.Web.Extensions.dll src\Core.cs src\Gacha.cs src\GachaAssets.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\WebDav.cs src\RedeemCodes.cs src\Cli.cs
-    if ($LASTEXITCODE -ne 0) { throw 'CLI compilation failed' }
-
-    & $csc @common /target:exe /out:build\WuWaSwitch.Tests.exe /r:System.Core.dll /r:System.Security.dll /r:System.Web.Extensions.dll /r:System.Drawing.dll /resource:assets\gacha\gacha-icons.bin,WuWaSwitch.gacha.icons src\Core.cs src\Gacha.cs src\GachaAssets.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\WebDav.cs src\RedeemCodes.cs src\BackgroundAnimation.cs src\BackgroundMedia.cs tests\Tests.cs tests\GachaTests.cs tests\AccountTests.cs tests\SettingsTests.cs tests\ResourcePackTests.cs tests\IncrementalApplyTests.cs tests\TierCleanupTests.cs tests\WebDavTests.cs tests\BackgroundTests.cs tests\RedeemCodesTests.cs
-    if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
-
-    & $csc @common /target:winexe /win32icon:assets\app.ico /win32manifest:src\app.manifest `
-        /resource:assets\app.ico,WuWaSwitch.app.ico /resource:assets\app-icon.png,WuWaSwitch.app-icon.png `
-        /resource:assets\account-icons\energy.png,WuWaSwitch.account.energy.png `
-        /resource:assets\account-icons\liveness.png,WuWaSwitch.account.liveness.png `
-        /resource:assets\account-icons\stored.png,WuWaSwitch.account.stored.png `
-        /resource:assets\account-icons\battlepass.png,WuWaSwitch.account.battlepass.png `
-        /resource:assets\bg\official-bg.bin,WuWaSwitch.bg.frames `
-        /resource:assets\gacha\gacha-icons.bin,WuWaSwitch.gacha.icons `
-        /out:build\WuWaSwitch.exe /r:System.dll /r:System.Core.dll /r:System.Security.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll `
-        src\AssemblyInfo.cs src\Core.cs src\Gacha.cs src\GachaAssets.cs src\Account.cs src\Settings.cs src\ResourcePacks.cs src\TierCleanup.cs src\IncrementalApply.cs src\WebDav.cs src\RedeemCodes.cs src\Program.cs src\ModernDialog.cs src\BackgroundAnimation.cs src\BackgroundMedia.cs src\PredownloadUi.cs src\GameUpdate.cs src\GachaUi.cs src\WebDavUi.cs src\AccountUi.cs src\SettingsUi.cs src\TierCleanupUi.cs src\DockUi.cs
-    if ($LASTEXITCODE -ne 0) { throw 'UI compilation failed' }
-
-    & build\WuWaSwitch.Tests.exe
-    if ($LASTEXITCODE -ne 0) { throw 'Automated tests failed' }
-
-    Copy-Item -LiteralPath build\WuWaSwitch.exe, build\WuWaCli.exe -Destination $dist -Force
-    if (Test-Path -LiteralPath (Join-Path $root 'README.md')) {
-        Copy-Item -LiteralPath README.md -Destination (Join-Path $dist 'README.md') -Force
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $dist 'tools\hpatchz.exe'))) {
-        Write-Host 'Note: dist\tools\hpatchz.exe is missing; incremental apply will fall back to the launcher directory.'
+    # ---- 自动化测试
+    if (-not $SkipTests) {
+        & $python -m pytest -q
+        if ($LASTEXITCODE -ne 0) { throw 'Automated tests failed' }
     }
 
-    # Deploy: kill any running processes again, then replace the installed executables.
-    if (Test-Path -LiteralPath $live) {
-        Stop-AllRelatedProcesses
-        Copy-Item -LiteralPath (Join-Path $dist 'WuWaSwitch.exe') -Destination (Join-Path $live 'WuWa Switch.exe') -Force
-        Copy-Item -LiteralPath (Join-Path $dist 'WuWaCli.exe') -Destination (Join-Path $live 'WuWaCli.exe') -Force
-        $staged = Join-Path $live 'WuWa Switch.exe.new'
-        if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
+    # ---- 提交、打标签并推送到 Gitee（更新源就是仓库标签）
+    if (Test-Path -LiteralPath (Join-Path $root '.git')) {
+        if (-not $git) { throw 'git not found; cannot commit/tag/push the update source' }
+        $changes = & $git status --porcelain
+        if ($changes) {
+            & $git add -A
+            & $git commit -m "Python 版发布 $currentVersion"
+            if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
+        }
+        $existingTag = & $git tag --list $tag
+        if (-not $existingTag) {
+            & $git tag $tag
+            if ($LASTEXITCODE -ne 0) { throw 'git tag failed' }
+        } else {
+            $tagCommit = (& $git rev-list -n 1 $tag).Trim()
+            $headCommit = (& $git rev-parse HEAD).Trim()
+            if ($tagCommit -ne $headCommit) {
+                Write-Host "Retag $tag -> $headCommit"
+                & $git tag -f $tag | Out-Null
+            }
+        }
+        & $git push origin HEAD
+        if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
+        & $git push -f origin $tag
+        if ($LASTEXITCODE -ne 0) { throw 'git push tag failed' }
+    }
+
+    # ---- pyappify 打包（从 Gitee 仓库的版本标签取代码，内置 Python 3.12.10 与依赖）
+    if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $out | Out-Null
+    & $builder -c setup -p release --app-root $root --output-dir $out --setup-version $tag
+    if ($LASTEXITCODE -ne 0) { throw "pyappify-builder failed with exit code $LASTEXITCODE" }
+    $appDir = Join-Path $out 'data\apps\WuWa-Switch'
+    if (-not (Test-Path -LiteralPath (Join-Path $appDir 'working\main.py'))) { throw 'packaged app is missing working\main.py' }
+
+    # 启动器（pyappify.exe 改名）与配置放到发布目录根部
+    Copy-Item -LiteralPath $launcher -Destination (Join-Path $out 'WuWa-Switch.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $root 'pyappify.yml') -Destination (Join-Path $out 'pyappify.yml') -Force
+    foreach ($extra in @('cache', 'logs', 'EBWebView')) {
+        $extraPath = Join-Path $out $extra
+        if (Test-Path -LiteralPath $extraPath) { Remove-Item -LiteralPath $extraPath -Recurse -Force }
+    }
+
+    # 打包内置 Python 自检（无窗口）
+    Push-Location (Join-Path $appDir 'working')
+    try {
+        & (Join-Path $appDir 'python\python.exe') 'main.py' '--selftest'
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged selftest failed' }
+    }
+    finally { Pop-Location }
+
+    # ---- 导出 launcher exe 与便携包
+    Copy-Item -LiteralPath (Join-Path $out 'WuWa-Switch.exe') -Destination (Join-Path $dist 'WuWa-Switch.exe') -Force
+    $zip = Join-Path $dist ("WuWa-Switch-{0}-portable.zip" -f $currentVersion)
+    if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+    Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
+
+    # ---- 部署到本机数据目录（与现有 E:\WuWa Switch 数据共存）
+    if (-not $SkipDeploy -and (Test-Path -LiteralPath $live)) {
+        Stop-SwitchProcesses
+        foreach ($item in @('WuWa-Switch.exe', 'pyappify.yml')) {
+            Copy-Item -LiteralPath (Join-Path $out $item) -Destination (Join-Path $live $item) -Force
+        }
+        $srcData = Join-Path $out 'data'
+        if (Test-Path -LiteralPath $srcData) {
+            & robocopy $srcData (Join-Path $live 'data') /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy data failed with exit code $LASTEXITCODE" }
+            $global:LASTEXITCODE = 0
+        }
         Write-Host "Deployed to $live"
     }
-    Write-Host "Build complete: dist\WuWaSwitch.exe ($version)"
+
+    # ---- 上传 launcher exe 与便携包到 Gitee Release
+    if (-not $SkipPublish) {
+        & $python tools\publish_release.py
+        if ($LASTEXITCODE -ne 0) { throw 'Publish to Gitee Release failed' }
+    }
+    Write-Host "Build complete: $tag -> $zip"
 }
 finally {
     Pop-Location

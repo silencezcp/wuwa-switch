@@ -1,0 +1,16 @@
+# PyAppify 打包与自动更新配置。
+# 更新源：Gitee 仓库的版本标签（git tag）。每次发布打一个新标签（如 v1.1.0），
+# 客户端启动器会自动检查并更新到最新正式版，也可在启动器中切换到历史版本。
+name: "WuWa-Switch"
+icon: "assets/app-icon.png"
+website: "https://gitee.com/silence95/WuWa-Switch"
+keep_releases: 30
+
+profiles:
+  - name: "release"
+    git_url: "https://gitee.com/silence95/WuWa-Switch.git"
+    main_script: "main.py"
+    requires_python: "3.12"
+    requirements: "requirements.txt"
+    pip_args: "-i https://mirrors.aliyun.com/pypi/simple/"
+    use_pythonw: true
