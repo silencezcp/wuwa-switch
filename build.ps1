@@ -76,7 +76,7 @@ try {
     $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'wuwa_switch') -Recurse -File -Filter *.py
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'main.py'), (Join-Path $root 'requirements.txt'), (Join-Path $root 'pyappify.yml'), (Join-Path $root 'tools\slim_package.py')
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\app-icon.png'), (Join-Path $root 'assets\app.ico'), (Join-Path $root 'assets\wuwa-logo.png')
-    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\bg\official-bg.bin') -ErrorAction SilentlyContinue
+    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\bg\official-bg.mp4') -ErrorAction SilentlyContinue
     $hashText = ($sourceFiles | Sort-Object FullName | ForEach-Object {
         $_.FullName.ToLowerInvariant() + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
     }) -join "`n"
