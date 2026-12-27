@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_TITLE
 from .. import background as bg_media
+from .. import tier_download as td
 from ..account import AccountData, AccountSnapshot, load_cached_snapshot, snapshot_for
 from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo
 from ..region import Region, display_name, parse_region, region_key
@@ -301,6 +302,11 @@ class MainWindow(QWidget):
         self._hover_hint = ""
         self._launch_tiers: dict[Region, str] = {}
         self._integrity: dict[tuple[Region, str], TierReport] = {}
+        self._tier_dl_active = False
+        self._tier_dl_label = ""
+        self._tier_dl_state: dict = {}
+        self._tier_dl_prev = (0.0, 0)
+        self._tier_dl_speed = 0.0
         self._redeems: dict[Region, RedeemEntry] = {}
         self._account_snapshots: dict[Region, AccountSnapshot] = {}
         self._account_errors: dict[Region, str] = {}
@@ -836,6 +842,8 @@ class MainWindow(QWidget):
             setattr(self, attr, getattr(self, attr) + (target - getattr(self, attr)) * step)
         for i in range(6):
             self._tier_hover[i] += ((1.0 if self._hover_tier == i else 0.0) - self._tier_hover[i]) * step
+        if self._tier_dl_active:
+            self._update_tier_download_busy()
         if (
             not self._account_busy
             and self.isVisible()
@@ -899,6 +907,15 @@ class MainWindow(QWidget):
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle(APP_TITLE)
         box.setText("操作未完成")
+        box.setInformativeText(message)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.exec()
+
+    def _show_warning(self, title: str, message: str) -> None:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(APP_TITLE)
+        box.setText(title)
         box.setInformativeText(message)
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
         box.exec()
@@ -1888,6 +1905,12 @@ class MainWindow(QWidget):
     def _select_launch_tier(self, region: Region, tier: str) -> None:
         if tier not in TIER_NAMES:
             return
+        if not self._tier_available(region, tier):
+            self._offer_tier_download(region, tier)
+            return
+        self._apply_launch_tier(region, tier)
+
+    def _apply_launch_tier(self, region: Region, tier: str) -> None:
         self._launch_tiers[region] = tier
         if self._settings is None:
             self._settings = AppSettings.from_options(ManagerOptions.defaults())
@@ -1902,6 +1925,137 @@ class MainWindow(QWidget):
         self._flash(display_name(region) + "启动档位已设为 " + tier.upper())
         self.update()
         self._start_update_check()
+
+    def _offer_tier_download(self, region: Region, tier: str) -> None:
+        """档位按钮兼作下载入口：先核对官方清单算出资源量，再确认是否下载。"""
+        if self._busy:
+            return
+        upper = tier.upper()
+        self._busy = True
+        self._busy_text = "正在核对 {} 资源…".format(upper)
+        self._busy_detail = "正在读取官方 index.json 与资源清单，计算需要下载的资源量…"
+        self.update()
+
+        def work():
+            return td.plan_tier_download(
+                self._manager.options, region, tier, self._status, force_md5=False)
+
+        def done(plan):
+            self._busy = False
+            self.update()
+            if not plan.items:
+                if plan.file_count > 0:
+                    self._integrity.pop((region, tier), None)
+                    self._apply_launch_tier(region, tier)
+                    self._flash(upper + " 资源已完整，无需下载。")
+                else:
+                    self._show_warning(
+                        upper + " 资源核对失败",
+                        "官方资源清单中没有 {} 档位可写入客户端目录的文件。".format(upper))
+                return
+            self._confirm_tier_download(region, tier, plan)
+
+        def failed(message):
+            self._busy = False
+            self.update()
+            self._show_warning(upper + " 资源核对失败", "无法读取官方资源清单：" + message)
+
+        self._run_bg(work, done, failed, show_error=False)
+
+    def _confirm_tier_download(self, region: Region, tier: str, plan) -> None:
+        upper = tier.upper()
+        info = self._status.for_region(region) if self._status and self._status.regions else None
+        message = td.describe_offer(
+            region, tier, plan, getattr(info, "installed_tiers", None), self._integrity.get((region, tier)))
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(APP_TITLE)
+        box.setText("下载 {} 画质资源 · 需要 {}（{} 项）".format(
+            upper, td.format_bytes(plan.total_bytes), len(plan.items)))
+        box.setInformativeText(message)
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            self._flash("已取消下载 " + upper + " 资源")
+            return
+        self._start_tier_download(region, tier, plan)
+
+    def _start_tier_download(self, region: Region, tier: str, plan) -> None:
+        upper = tier.upper()
+        self._busy = True
+        self._busy_text = "正在准备下载 {} 资源…".format(upper)
+        self._busy_detail = "共 {}，目标 {}".format(td.download_amount(plan), plan.root_dir)
+        self._tier_dl_active = True
+        self._tier_dl_label = upper
+        self._tier_dl_state = {
+            "done": 0, "total": plan.total_bytes, "items": 0, "all": len(plan.items)}
+        self._tier_dl_prev = (self._now, 0)
+        self._tier_dl_speed = 0.0
+        self.update()
+
+        def progress(done_bytes, total_bytes, items_done, items_all):
+            self._tier_dl_state = {
+                "done": done_bytes, "total": total_bytes,
+                "items": items_done, "all": items_all}
+
+        def work():
+            result = td.execute_tier_download(plan, progress)
+            try:
+                status = self._manager.inspect(False)
+            except Exception:  # noqa: BLE001 - 刷新状态失败不影响已完成的下载
+                status = self._status
+            return result, status
+
+        def done(outcome):
+            result, status = outcome
+            self._tier_dl_active = False
+            self._busy = False
+            if status is not None:
+                self._status = status
+            if result.failed == 0:
+                self._integrity.pop((region, tier), None)
+                self._apply_launch_tier(region, tier)
+                self._flash("{} 资源下载完成（{} 项 / {}），已切换{}启动档位为 {}".format(
+                    upper, result.downloaded, td.format_bytes(result.bytes),
+                    display_name(region), upper), seconds=8.0)
+            else:
+                self.update()
+                errors = "\n".join(result.errors[:6])
+                self._show_warning(
+                    upper + " 资源部分下载失败",
+                    "成功 {} 项，失败 {} 项。\n{}\n\n可再次点击 {} 按钮续传（已下载的文件会自动跳过）。".format(
+                        result.downloaded, result.failed, errors, upper))
+
+        def failed(message):
+            self._tier_dl_active = False
+            self._busy = False
+            self._refresh(False)
+            self._show_warning(upper + " 资源下载未完成", message + "\n\n可再次点击 " + upper + " 按钮续传。")
+
+        self._run_bg(work, done, failed, show_error=False)
+
+    def _update_tier_download_busy(self) -> None:
+        state = self._tier_dl_state
+        total = int(state.get("total", 0) or 0)
+        done = int(state.get("done", 0) or 0)
+        items = int(state.get("items", 0) or 0)
+        all_items = int(state.get("all", 0) or 0)
+        now = self._now
+        prev_t, prev_done = self._tier_dl_prev
+        dt = now - prev_t
+        if dt >= 0.2:
+            instant = max(0.0, (done - prev_done) / dt)
+            self._tier_dl_speed = instant if self._tier_dl_speed <= 0 else self._tier_dl_speed * 0.55 + instant * 0.45
+            self._tier_dl_prev = (now, done)
+        self._busy_text = "正在下载 {} 资源…".format(self._tier_dl_label)
+        detail = "已下载 {} / {}".format(td.format_bytes(done), td.format_bytes(total))
+        if self._tier_dl_speed > 0:
+            detail += " · " + td.format_speed(self._tier_dl_speed)
+        if items and all_items:
+            detail += " · {}/{} 项".format(items, all_items)
+        else:
+            detail += " · 共 {} 项".format(all_items)
+        self._busy_detail = detail
 
     def _on_primary(self) -> None:
         status = self._status
@@ -1931,7 +2085,7 @@ class MainWindow(QWidget):
                 self._manager.terminate_game_processes(1500)
                 return self._manager.inspect(False)
             region = self._selected
-            tier = self._launch_tiers.get(region)
+            tier = self._get_launch_tier(region)
             if not status.is_ready:
                 if not status.can_migrate:
                     raise RuntimeError(status.detail or "当前目录未就绪，无法启动。")
