@@ -31,6 +31,12 @@ foreach ($candidate in @($env:PYAPPIFY_LAUNCHER, (Join-Path $root 'tools\bin\pya
 }
 if (-not $launcher) { throw 'pyappify.exe launcher not found (set PYAPPIFY_LAUNCHER)' }
 
+$rcedit = $null
+foreach ($candidate in @($env:RCEDIT, (Join-Path $root 'tools\bin\rcedit-x64.exe'))) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate)) { $rcedit = $candidate; break }
+}
+if (-not $rcedit) { throw 'rcedit-x64.exe not found (set RCEDIT)' }
+
 $dist = Join-Path $root 'dist'
 $out = Join-Path $dist 'pyappify'
 
@@ -77,6 +83,7 @@ try {
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'main.py'), (Join-Path $root 'requirements.txt'), (Join-Path $root 'pyappify.yml'), (Join-Path $root 'tools\slim_package.py')
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\app-icon.png'), (Join-Path $root 'assets\app.ico'), (Join-Path $root 'assets\wuwa-logo.png')
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\bg\official-bg.mp4') -ErrorAction SilentlyContinue
+    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'tools\bin\rcedit-x64.exe') -ErrorAction SilentlyContinue
     $hashText = ($sourceFiles | Sort-Object FullName | ForEach-Object {
         $_.FullName.ToLowerInvariant() + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
     }) -join "`n"
@@ -176,6 +183,9 @@ try {
 
     # 启动器（pyappify.exe 改名）与配置放到发布目录根部
     Copy-Item -LiteralPath $launcher -Destination (Join-Path $out 'WuWa-Switch.exe') -Force
+    # 将启动器图标从 pyappify 默认图标替换为鸣潮图标（资源管理器、任务栏与安装器内嵌 exe 同步生效）
+    & $rcedit (Join-Path $out 'WuWa-Switch.exe') --set-icon (Join-Path $root 'assets\app.ico') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "rcedit failed with exit code $LASTEXITCODE" }
     Copy-Item -LiteralPath (Join-Path $root 'pyappify.yml') -Destination (Join-Path $out 'pyappify.yml') -Force
     foreach ($extra in @('logs', 'EBWebView')) {
         $extraPath = Join-Path $out $extra
