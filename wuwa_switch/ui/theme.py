@@ -20,6 +20,34 @@ APP_QSS = """
     color: %(text)s;
     font-size: 13px;
 }
+/* 系统原生控件：默认浅色背景会与全局浅色文字冲突（白底白字），统一深色 */
+QPushButton {
+    background: #1c3048;
+    border: 1px solid rgba(140, 175, 210, 0.40);
+    border-radius: 9px;
+    padding: 7px 18px;
+    color: #e8f1fb;
+}
+QPushButton:hover { background: #284464; border-color: rgba(120, 200, 255, 0.65); }
+QPushButton:pressed { background: #15263b; }
+QPushButton:disabled { background: #17283c; color: #6f88a3; border-color: rgba(140, 175, 210, 0.18); }
+QMenu {
+    background: #14253a;
+    border: 1px solid rgba(120, 160, 200, 0.35);
+    padding: 4px;
+    color: #e8f1fb;
+}
+QMenu::item {
+    background: transparent;
+    color: #e8f1fb;
+    padding: 7px 26px;
+    border-radius: 6px;
+}
+QMenu::item:selected { background: #0078d7; color: #ffffff; }
+QMenu::item:disabled { color: #6f88a3; }
+QMenu::separator { height: 1px; background: rgba(130, 170, 210, 0.25); margin: 4px 8px; }
+QMessageBox, QInputDialog { background: #0d1a2a; }
+QMessageBox QLabel, QInputDialog QLabel { background: transparent; color: #e8f1fb; }
 #root {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 #07111d, stop:0.5 #0b1828, stop:1 #0f2136);
