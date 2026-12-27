@@ -4,8 +4,24 @@ from __future__ import annotations
 
 import sys
 
+# 显式 AppUserModelID：否则 pythonw 启动时任务栏会使用 Python 默认图标，而不是鸣潮图标。
+WINDOWS_APP_ID = "WuWaSwitch.Desktop"
+
+
+def _set_windows_app_id() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(WINDOWS_APP_ID)
+    except Exception:  # noqa: BLE001 - 非 Windows 或旧系统忽略
+        pass
+
 
 def run_gui(argv: list[str] | None = None, preview_path: str | None = None) -> int:
+    # 必须在创建 QApplication / 任何窗口之前设置，任务栏图标才会使用应用自身图标
+    _set_windows_app_id()
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QFont, QIcon
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon

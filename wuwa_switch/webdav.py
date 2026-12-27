@@ -71,9 +71,12 @@ def unprotect(stored: str) -> str:
     return ""
 
 
+DEFAULT_URL = "https://dav.jianguoyun.com/dav/"
+
+
 @dataclass
 class WebDavSettings:
-    url: str = ""
+    url: str = DEFAULT_URL
     remote_dir: str = "wuwa-gacha"
     username: str = ""
     password: str = ""
@@ -107,7 +110,7 @@ def load_settings(gacha_root: str) -> WebDavSettings:
             root = json.load(fh)
         if not isinstance(root, dict) or root.get("schema") != SETTINGS_SCHEMA:
             return result
-        result.url = str(root.get("url") or "")
+        result.url = str(root.get("url") or "").strip() or DEFAULT_URL
         result.remote_dir = str(root.get("remoteDir") or "wuwa-gacha").strip() or "wuwa-gacha"
         result.username = str(root.get("username") or "")
         result.encrypted_password = str(root.get("password") or "")

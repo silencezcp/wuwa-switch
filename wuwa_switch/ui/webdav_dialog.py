@@ -101,8 +101,9 @@ class WebDavForm(QDialog):
         self._clock_start = __import__("time").monotonic()
 
         self._edits: list[QLineEdit] = []
-        values = (self._settings.url, self._settings.remote_dir, self._settings.username, self._settings.password)
-        hints = ("https://dav.jianguoyun.com/dav/", "wuwa-gacha", "注册邮箱", "第三方应用密码（不是登录密码）")
+        values = (self._settings.url or wd.DEFAULT_URL, self._settings.remote_dir,
+                  self._settings.username, self._settings.password)
+        hints = (wd.DEFAULT_URL, "wuwa-gacha", "注册邮箱", "第三方应用密码（不是登录密码）")
         for i, (val, hint) in enumerate(zip(values, hints)):
             edit = QLineEdit(val, self)
             r = _field_rect(i)
