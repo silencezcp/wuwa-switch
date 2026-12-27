@@ -1593,15 +1593,30 @@ class MainWindow(QWidget):
 
     def keyPressEvent(self, event):  # noqa: N802
         key = event.key()
-        if key == Qt.Key.Key_Left:
-            self._select(Region.CHINA)
-        elif key == Qt.Key.Key_Right:
-            self._select(Region.GLOBAL)
-        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self._on_primary()
-        elif key == Qt.Key.Key_F5:
+        if key == Qt.Key.Key_F5:
             self._refresh(True)
             self._refresh_accounts()
+            self._load_optional_data()
+        elif key == Qt.Key.Key_Comma and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self._open_settings()
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Tab):
+            self._select(Region.CHINA)
+        elif key in (Qt.Key.Key_Right, Qt.Key.Key_D):
+            self._select(Region.GLOBAL)
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if self._build_presentation().enabled:
+                self._on_primary()
+        elif key == Qt.Key.Key_H:
+            self._cards_hidden = not self._cards_hidden
+            self.update()
+        elif key == Qt.Key.Key_G:
+            self._on_gacha()
+        elif key == Qt.Key.Key_Escape:
+            if self._cards_hidden:
+                self._cards_hidden = False
+                self.update()
+            else:
+                self.showMinimized()
         else:
             super().keyPressEvent(event)
 
