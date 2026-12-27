@@ -1710,29 +1710,20 @@ class MainWindow(QWidget):
 
     def _on_predownload(self) -> None:
         try:
-            from ..gameupdate import PredownloadController
+            from .predownload_dialog import PredownloadDialog
         except ImportError:
             self._flash("预下载模块正在复刻中")
             return
-        self._busy = True
-        self._busy_text = "正在准备预下载…"
-        self.update()
-        region = self._selected
-
-        def work():
-            PredownloadController.start(region)
-            return True
-
-        def done(_r):
-            self._busy = False
-            self._flash("预下载已开始")
-            self.update()
-
-        def failed(msg):
-            self._busy = False
-            self._show_error(msg)
-
-        self._run_bg(work, done, failed)
+        dialog = getattr(self, "_predownload_dialog", None)
+        if dialog is not None and dialog.isVisible():
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        dialog = PredownloadDialog(self._manager.options,
+                                   self._selected, self._get_launch_tier(self._selected), self)
+        self._predownload_dialog = dialog
+        dialog.show()
+        dialog.start()
 
     def _on_gacha(self) -> None:
         try:
