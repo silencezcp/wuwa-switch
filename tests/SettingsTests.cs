@@ -177,6 +177,51 @@ internal static class SettingsTests
                     if (Directory.Exists(directActive) && Native.IsReparsePoint(directActive)) Directory.Delete(directActive, false);
                 }
             }
+
+            // Regression: a leftover empty real directory at active\game (e.g. after the
+            // official installers were moved to new folders) must not block repair or
+            // saving new path settings.
+            string emptyCnGame, emptyGlGame;
+            Manager emptyOccupied = DirectLayout(root, "empty-occupied-active", out emptyCnGame, out emptyGlGame);
+            ManagerOptions emptyOptions = emptyOccupied.Options;
+            Directory.CreateDirectory(emptyOptions.ActiveLink);
+            File.WriteAllText(emptyOptions.StateFile, "{\r\n  \"active\": \"cn\"\r\n}\r\n", Encoding.UTF8);
+            Assert(!emptyOccupied.Inspect(false).IsReady, "empty real active directory makes layout not ready");
+            ManagerStatus emptyRepaired = emptyOccupied.RepairTo(null);
+            Assert(emptyRepaired.IsReady && emptyRepaired.ActiveKey == "cn", "repair clears empty real active directory and keeps state.json active region");
+            Assert(Native.IsReparsePoint(emptyOptions.ActiveLink) &&
+                Native.SamePath(Native.ResolveFinalPath(emptyOptions.ActiveLink), emptyCnGame),
+                "active entry becomes a junction to the CN client");
+            Assert(!Native.IsReparsePoint(emptyCnGame) && !Native.IsReparsePoint(emptyGlGame), "real client folders remain real directories");
+            string emptyBackupRoot = Path.Combine(emptyOptions.AppRoot, "backup");
+            Assert(!Directory.Exists(emptyBackupRoot) || Directory.GetDirectories(emptyBackupRoot, "active-game-*").Length == 0,
+                "empty leftover directory is discarded instead of accumulating backups");
+
+            // Non-empty real directory at active\game is preserved, never deleted.
+            string residueCnGame, residueGlGame;
+            Manager residueOccupied = DirectLayout(root, "residue-occupied-active", out residueCnGame, out residueGlGame);
+            ManagerOptions residueOptions = residueOccupied.Options;
+            Directory.CreateDirectory(residueOptions.ActiveLink);
+            File.WriteAllText(Path.Combine(residueOptions.ActiveLink, "leftover.txt"), "keep-me");
+            ManagerStatus residueRepaired = residueOccupied.RepairTo(Region.Global);
+            Assert(residueRepaired.IsReady && residueRepaired.ActiveKey == "global", "repair succeeds when active entry holds a non-empty real directory");
+            string[] residueBackups = Directory.GetDirectories(Path.Combine(residueOptions.AppRoot, "backup"), "active-game-*");
+            Assert(residueBackups.Length == 1 && File.ReadAllText(Path.Combine(residueBackups[0], "leftover.txt")) == "keep-me",
+                "non-empty occupied active directory is preserved in backup");
+
+            // When the active entry path itself is configured as a client folder, refuse
+            // instead of moving away real game data.
+            string selfCnGame, selfGlGame;
+            Manager selfOccupied = DirectLayout(root, "self-occupied-active", out selfCnGame, out selfGlGame);
+            ManagerOptions selfOptions = selfOccupied.Options;
+            Directory.CreateDirectory(selfOptions.ActiveLink);
+            File.WriteAllText(Path.Combine(selfOptions.ActiveLink, "Wuthering Waves.exe"), "game-data");
+            selfOptions.ChinaSnapshotDirOverride = selfOptions.ActiveLink;
+            bool selfBlocked = false;
+            try { selfOccupied.RepairTo(null); }
+            catch (SwitchException ex) { selfBlocked = ex.Message.Contains("客户端数据目录"); }
+            Assert(selfBlocked && File.Exists(Path.Combine(selfOptions.ActiveLink, "Wuthering Waves.exe")),
+                "configured client located at active entry is protected from relocation");
         }
         catch (Exception ex)
         {
@@ -186,6 +231,25 @@ internal static class SettingsTests
         finally { try { Directory.Delete(root, true); } catch { } }
         Console.WriteLine("SETTINGS RESULT passed=" + _passed + " failed=" + _failed);
         return _failed;
+    }
+
+    private static Manager DirectLayout(string root, string name, out string cnGame, out string glGame)
+    {
+        string dir = Path.Combine(root, name);
+        string cnLauncher = Path.Combine(dir, "cn-launcher");
+        string glLauncher = Path.Combine(dir, "global-launcher");
+        Directory.CreateDirectory(cnLauncher); Directory.CreateDirectory(glLauncher);
+        File.WriteAllText(Path.Combine(cnLauncher, "launcher.exe"), "cn");
+        File.WriteAllText(Path.Combine(glLauncher, "launcher.exe"), "global");
+        cnGame = Fixture(cnLauncher, "Wuthering Waves Game", "UHD:pakchunk0");
+        glGame = Fixture(glLauncher, "Wuthering Waves Game", "UHD:pakchunk70");
+        ManagerOptions options = ManagerOptions.CreateUnconfiguredDefaults();
+        options.AppRoot = Path.Combine(dir, "app");
+        options.LauncherChinaDir = cnLauncher;
+        options.LauncherGlobalDir = glLauncher;
+        options.ChinaSnapshotDirOverride = cnGame;
+        options.GlobalSnapshotDirOverride = glGame;
+        return new Manager(options, delegate { return new string[0]; });
     }
 
     private static int RunMklink(string link, string target)

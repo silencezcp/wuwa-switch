@@ -232,6 +232,8 @@ namespace WuWaSwitch
         private bool _busy;
         private string _busyText = "";
         private string _busyDetail = "";
+        private string _notice = "";
+        private double _noticeUntil;
         private readonly Bitmap _appIcon;
         private readonly Icon _windowIcon;
         private BackgroundAnimation _bgAnim;
@@ -802,7 +804,7 @@ namespace WuWaSwitch
                     {
                         ClearBusy();
                         RefreshStatus(false);
-                        ShowInfo(upper + " 资源已完整", "官方清单中的 " + upper + " 文件已全部存在，无需下载。", MessageBoxIcon.Information);
+                        ShowNotice(upper + " 资源已完整，无需下载。");
                     }));
                     return;
                 }
@@ -877,10 +879,9 @@ namespace WuWaSwitch
                         _manager.Log("UI TIER download " + Regions.Key(region) + " tier=" + tier +
                             " downloaded=" + result.Downloaded + " bytes=" + result.Bytes);
                         if (region == _selected) RefreshSelectionDependentChecks();
-                        ShowInfo(upper + " 资源下载完成",
-                            "成功 " + result.Downloaded + " 项，共 " + ResourcePackDownloader.FormatBytes(result.Bytes) +
-                            "。\n\n已自动把" + Regions.DisplayName(region) + "启动档位切换为 " + upper + "，现在可以直接启动游戏。",
-                            MessageBoxIcon.Information);
+                        ShowNotice(upper + " 资源下载完成（" + result.Downloaded + " 项 / " +
+                            ResourcePackDownloader.FormatBytes(result.Bytes) + "），已切换" +
+                            Regions.DisplayName(region) + "启动档位为 " + upper + "。");
                     }
                     else
                     {
@@ -1166,6 +1167,11 @@ namespace WuWaSwitch
             double now = _clock.Elapsed.TotalSeconds;
             float dt = (float)Math.Min(0.06, Math.Max(0.001, now - _lastFrame));
             _lastFrame = now;
+            if (_notice.Length > 0 && now >= _noticeUntil)
+            {
+                _notice = "";
+                Invalidate();
+            }
             float ease = Math.Min(1f, dt * 11f);
             for (int i = 0; i < 2; i++)
             {
@@ -2600,7 +2606,16 @@ namespace WuWaSwitch
                 g.FillEllipse(dot, 45f, 736f, 5f, 5f);
             string footerHint = String.IsNullOrEmpty(_updateHint)
                 ? "启动即自动核对官方版本  ·  更新由本软件完成" : _updateHint;
-            Draw.Text(g, footerHint, Fonts.Footer, _updateBadge ? Palette.Mix(Palette.Success, Palette.TextSoft, 0.35f) : Palette.Muted, 58f, 730f);
+            bool showingNotice = _notice.Length > 0 && _clock.Elapsed.TotalSeconds < _noticeUntil;
+            if (showingNotice)
+            {
+                footerHint = _notice;
+                while (footerHint.Length > 4 && g.MeasureString(footerHint, Fonts.Footer, 1200, StringFormat.GenericTypographic).Width > 900f)
+                    footerHint = footerHint.Substring(0, footerHint.Length - 2);
+            }
+            Draw.Text(g, footerHint, Fonts.Footer,
+                showingNotice ? Palette.Mix(Palette.Success, Palette.TextSoft, 0.25f) :
+                (_updateBadge ? Palette.Mix(Palette.Success, Palette.TextSoft, 0.35f) : Palette.Muted), 58f, 730f);
             Draw.TextRight(g, "←  →  选择      Enter  启动      F5  刷新状态与账号", Fonts.Footer, Palette.Muted, BaseW - 44f, 730f);
         }
 
@@ -2814,9 +2829,10 @@ namespace WuWaSwitch
         }
 
         /// <summary>
-        /// Toggle the official launcher: start it for the currently active region when
-        /// none is running, or close only launcher processes when one is running. The
-        /// game, updater, anti-cheat and unrelated processes are never touched.
+        /// Toggle the official launcher: start it for the selected region (switching the
+        /// active entry first when needed) when none is running, or close only launcher
+        /// processes when one is running. The game, updater, anti-cheat and unrelated
+        /// processes are never touched.
         /// </summary>
         private void ToggleLauncher()
         {
@@ -2866,7 +2882,7 @@ namespace WuWaSwitch
                 InvalidateIntegrity();
                 StartIntegrityCheck();
                 if (result.Stopped > 0 && result.RemainingMain.Count == 0)
-                    ShowInfo("已关闭启动器", "官方启动器已结束，共关闭 " + result.Stopped + " 个进程。", MessageBoxIcon.Information);
+                    ShowNotice("官方启动器已结束，共关闭 " + result.Stopped + " 个进程。");
                 else
                     ShowInfo("未能完全关闭", "部分启动器进程仍在运行：" +
                         (result.RemainingMain.Count > 0 ? String.Join("、", result.RemainingMain.ToArray()) : "未知进程") +
@@ -2874,21 +2890,50 @@ namespace WuWaSwitch
                 return;
             }
 
+            Srv target = _selected;
             Srv active = Regions.Parse(_status.ActiveKey);
             if (_status.UpdaterRunning)
             {
                 ShowInfo("启动器正在更新", "官方更新程序正在运行，请等待更新完成后再启动启动器。", MessageBoxIcon.Information);
                 return;
             }
-            SetBusy("正在启动" + Regions.DisplayName(active) + "官方启动器…");
+            if (target != active)
+            {
+                if (_status.GameRunning)
+                {
+                    ShowInfo("请先退出游戏", "切换当前目录入口前，请先退出正在运行的游戏客户端。", MessageBoxIcon.Information);
+                    return;
+                }
+                try
+                {
+                    _manager.SwitchTo(target);
+                    RefreshStatus(false);
+                    InvalidateIntegrity();
+                    StartIntegrityCheck();
+                }
+                catch (SwitchException ex)
+                {
+                    RefreshStatus(false);
+                    ShowInfo("未能切换到" + Regions.DisplayName(target), ex.Message, MessageBoxIcon.Warning);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    _manager.Log("UI LAUNCH-SWITCH error: " + ex);
+                    RefreshStatus(false);
+                    ShowInfo("切换时出错", ex.Message + "\n\n详细信息已写入管理日志。", MessageBoxIcon.Error);
+                    return;
+                }
+            }
+            SetBusy("正在启动" + Regions.DisplayName(target) + "官方启动器…");
             try
             {
-                _manager.LaunchOfficial(active);
+                _manager.LaunchOfficial(target);
                 ClearBusy();
                 RefreshStatus(false);
                 // The official launcher may verify/repair resources while it is open.
                 InvalidateIntegrity();
-                ShowInfo("已启动启动器", "已启动" + Regions.DisplayName(active) + "官方启动器，请在其界面登录账号。", MessageBoxIcon.Information);
+                ShowNotice("已启动" + Regions.DisplayName(target) + "官方启动器。");
             }
             catch (SwitchException ex)
             {
@@ -3319,8 +3364,8 @@ namespace WuWaSwitch
                             InvalidateIntegrity();
                             StartIntegrityCheck();
                             StartUpdateCheck();
-                            ShowInfo(success ? "更新完成" : "更新未完成", message,
-                                success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                            if (success) ShowNotice(message);
+                            else ShowInfo("更新未完成", message, MessageBoxIcon.Warning);
                             Invalidate();
                         }));
                     }
@@ -3372,7 +3417,7 @@ namespace WuWaSwitch
                 _autoFollowActive = false;
                 ClearBusy();
                 RefreshStatus(true);
-                ShowInfo("目录整理完成", "现在由唯一的当前目录入口指向" + Regions.DisplayName(initial) + "。\n\n点击“启动游戏”即可开始使用；本地版本与官方不符时，主按钮会自动变为「更新」，点击即按官方通道升级。以后切换版本前，请先退出正在运行的官方启动器；工具会重新指向所选版本，不会覆盖另一服的数据。", MessageBoxIcon.Information);
+                ShowNotice("目录整理完成，当前由唯一活动入口指向" + Regions.DisplayName(initial) + "。");
             }
             catch (SwitchException ex)
             {
@@ -3394,6 +3439,15 @@ namespace WuWaSwitch
         {
             if (!Visible) return;
             ModernMessageBox.Show(this, message, title, MessageBoxButtons.OK, icon);
+        }
+
+        /// <summary>Shows a routine success message in the footer instead of a modal popup.</summary>
+        private void ShowNotice(string message)
+        {
+            _notice = (message ?? "").Replace("\r", " ").Replace("\n", " ");
+            _noticeUntil = _clock.Elapsed.TotalSeconds + 6.0;
+            _manager.Log("UI NOTICE " + _notice);
+            Invalidate();
         }
 
         /// <summary>Renders the version-mismatch layout for preview screenshots.</summary>

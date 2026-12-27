@@ -458,12 +458,6 @@ namespace WuWaSwitch
                     }
                     catch { }
                     Invalidate();
-                    ModernMessageBox.Show(this,
-                        "已删除 " + slot.Name + " 的 " + plan.TierUpper + " 资源，释放 " +
-                        ResourcePackDownloader.FormatBytes(result.RemovedBytes) + "（" + result.RemovedFiles + " 个文件）。" +
-                        (result.ConfigUpdated ? "\n\n已同步清除版本登记；" : "\n\n") +
-                        "该档位现在不可用于启动，需要时可在主页点击该档位重新下载。",
-                        "删除完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 else
                 {

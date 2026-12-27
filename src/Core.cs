@@ -567,6 +567,7 @@ namespace WuWaSwitch
                 bool stableCreated = false;
                 bool stateWritten = false;
                 string previousState = null;
+                ActiveLinkBackup activeBackup = null;
                 try
                 {
                     Directory.CreateDirectory(_options.AppRoot);
@@ -639,12 +640,9 @@ namespace WuWaSwitch
                     string initialTarget = _options.SnapshotDir(initialActive);
                     if (!Directory.Exists(initialTarget))
                         throw new SwitchException("初始版本数据区不存在：" + initialTarget);
+                    activeBackup = PrepareActiveLink();
                     if (Directory.Exists(_options.ActiveLink))
-                    {
-                        if (!Native.IsReparsePoint(_options.ActiveLink))
-                            throw new SwitchException("活动入口被一个实体目录占用：" + _options.ActiveLink);
                         ReplaceJunction(_options.ActiveLink, initialTarget);
-                    }
                     else
                     {
                         CreateJunction(_options.ActiveLink, initialTarget);
@@ -671,6 +669,10 @@ namespace WuWaSwitch
                     VerifyReady(initialActive);
                     WriteState(Regions.Key(initialActive));
                     stateWritten = true;
+                    if (activeBackup != null && activeBackup.WasEmpty)
+                    {
+                        try { Directory.Delete(activeBackup.Path, false); } catch { }
+                    }
                     Log("MIGRATE complete; initial=" + Regions.Key(initialActive));
                     return Inspect(false);
                 }
@@ -701,6 +703,8 @@ namespace WuWaSwitch
                             if (Directory.Exists(pair.Value) && !Directory.Exists(alias))
                                 Directory.Move(pair.Value, alias);
                         }
+                        if (activeBackup != null && Directory.Exists(activeBackup.Path) && !Directory.Exists(_options.ActiveLink))
+                            Directory.Move(activeBackup.Path, _options.ActiveLink);
                         Log("MIGRATE rolled back");
                     }
                     catch (Exception rollbackError)
@@ -727,27 +731,47 @@ namespace WuWaSwitch
                 if (!status.Regions.All(x => x.SnapshotExists))
                     throw new SwitchException("尚有两个版本的数据区，不能仅靠修复链接恢复。可先还原再重新整理。");
                 CheckNotRunning(status);
+                Region? preferred = preferredRegion.HasValue ? preferredRegion : TryReadStateActive();
                 Region target = status.ActiveKey != null
                     ? Regions.Parse(status.ActiveKey)
-                    : (preferredRegion.HasValue ? preferredRegion.Value :
+                    : (preferred.HasValue ? preferred.Value :
                         (Directory.Exists(_options.SnapshotDir(Region.Global)) ? Region.Global : Region.China));
                 if (!Directory.Exists(_options.SnapshotDir(target)))
                     target = target == Region.Global ? Region.China : Region.Global;
+                ActiveLinkBackup activeBackup = null;
+                bool createdActive = false;
                 try
                 {
                     string activeTarget = _options.SnapshotDir(target);
-                    if (Directory.Exists(_options.ActiveLink) && !Native.IsReparsePoint(_options.ActiveLink))
-                        throw new SwitchException("活动入口被实体目录占用，拒绝覆盖。");
-                    ReplaceJunction(_options.ActiveLink, activeTarget);
+                    activeBackup = PrepareActiveLink();
+                    if (Directory.Exists(_options.ActiveLink))
+                        ReplaceJunction(_options.ActiveLink, activeTarget);
+                    else
+                    {
+                        CreateJunction(_options.ActiveLink, activeTarget);
+                        createdActive = true;
+                    }
                     foreach (Region region in Regions.All) EnsureLauncherAlias(region);
                     VerifyReady(target);
                     WriteState(Regions.Key(target));
+                    if (activeBackup != null && activeBackup.WasEmpty)
+                    {
+                        try { Directory.Delete(activeBackup.Path, false); } catch { }
+                    }
                     Log("REPAIR complete; active=" + Regions.Key(target));
                     return Inspect(false);
                 }
                 catch (Exception ex)
                 {
                     Log("ERROR repair: " + ex);
+                    try
+                    {
+                        if (createdActive && Directory.Exists(_options.ActiveLink) && Native.IsReparsePoint(_options.ActiveLink))
+                            Directory.Delete(_options.ActiveLink, false);
+                        if (activeBackup != null && Directory.Exists(activeBackup.Path) && !Directory.Exists(_options.ActiveLink))
+                            Directory.Move(activeBackup.Path, _options.ActiveLink);
+                    }
+                    catch (Exception rollbackError) { Log("FATAL repair rollback error: " + rollbackError); }
                     throw new SwitchException("修复未完成：" + ex.Message, ex);
                 }
             }
@@ -867,6 +891,65 @@ namespace WuWaSwitch
         private static ManagerLock AcquireLock()
         {
             return new ManagerLock();
+        }
+
+        private sealed class ActiveLinkBackup
+        {
+            public string Path;
+            public bool WasEmpty;
+        }
+
+        /// <summary>
+        /// Clears a real directory occupying the managed active entry so a junction can be
+        /// created. Empty leftovers are moved aside and discarded on success; any real
+        /// content is preserved under backup instead of being overwritten or deleted.
+        /// </summary>
+        private ActiveLinkBackup PrepareActiveLink()
+        {
+            string link = _options.ActiveLink;
+            if (!Directory.Exists(link) || Native.IsReparsePoint(link)) return null;
+            bool empty = IsEmptyDirectory(link);
+            if (!empty)
+            {
+                string final = null;
+                try { final = Native.ResolveFinalPath(link); } catch { }
+                foreach (Region region in Regions.All)
+                {
+                    string snapshot = _options.SnapshotDir(region);
+                    if (!Directory.Exists(snapshot) || final == null) continue;
+                    string snapshotFinal = null;
+                    try { snapshotFinal = Native.ResolveFinalPath(snapshot); } catch { }
+                    if (snapshotFinal != null && Native.SamePath(final, snapshotFinal))
+                        throw new SwitchException("活动入口位置被配置为" + Regions.DisplayName(region) +
+                            "客户端数据目录，不能重建为联接；请先在设置中更换其中一个客户端路径。");
+                }
+            }
+            string backup = Path.Combine(_options.AppRoot, "backup",
+                "active-game-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" +
+                Guid.NewGuid().ToString("N").Substring(0, 6));
+            Directory.CreateDirectory(Path.GetDirectoryName(backup));
+            Directory.Move(link, backup);
+            Log("REPAIR preserved occupied active directory " + link + " -> " + backup);
+            return new ActiveLinkBackup { Path = backup, WasEmpty = empty };
+        }
+
+        private static bool IsEmptyDirectory(string path)
+        {
+            try { return !Directory.EnumerateFileSystemEntries(path).Any(); }
+            catch { return false; }
+        }
+
+        private Region? TryReadStateActive()
+        {
+            try
+            {
+                if (!File.Exists(_options.StateFile)) return null;
+                Match match = Regex.Match(File.ReadAllText(_options.StateFile, Encoding.UTF8),
+                    "\"active\"\\s*:\\s*\"([^\"]+)\"");
+                if (!match.Success) return null;
+                return Regions.Parse(match.Groups[1].Value);
+            }
+            catch { return null; }
         }
 
         private static void ReplaceJunction(string link, string target)

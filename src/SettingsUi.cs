@@ -38,7 +38,7 @@ namespace WuWaSwitch
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private double _lastFrame;
         private bool _busy;
-        private string _statusMessage = "浏览或直接输入文件夹路径；客户端目录会自动扫描已安装的 UHD / HD / SD 档位。";
+        private string _statusMessage = "先选启动器文件夹，客户端目录将自动识别并置灰；未识别时可手动添加。";
         private bool _statusError;
         private bool _hoverClose;
         private float _closeHoverAnim;
@@ -55,6 +55,8 @@ namespace WuWaSwitch
         private readonly RectangleF[] _inputRects = new RectangleF[4];
         private readonly RectangleF[] _browseRects = new RectangleF[4];
         private readonly string[] _buttonNames = { "reset", "cancel", "save" };
+        // Input order: 0 CN launcher, 1 CN client, 2 Global launcher, 3 Global client.
+        private readonly bool[] _clientAuto = new bool[2];
 
         private static Font Make(string family, float size, FontStyle style)
         {
@@ -83,28 +85,30 @@ namespace WuWaSwitch
             KeyPreview = true;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             for (int i = 0; i < 4; i++) ComputeInputRects(i);
-            SetupTextBox(_cnClient, 0, _initial.ChinaClientDir, 0);
-            SetupTextBox(_cnLauncher, 1, _initial.ChinaLauncherDir, 1);
-            SetupTextBox(_glClient, 2, _initial.GlobalClientDir, 2);
-            SetupTextBox(_glLauncher, 3, _initial.GlobalLauncherDir, 3);
+            SetupTextBox(_cnLauncher, 0, _initial.ChinaLauncherDir, 0);
+            SetupTextBox(_cnClient, 1, _initial.ChinaClientDir, 1);
+            SetupTextBox(_glLauncher, 2, _initial.GlobalLauncherDir, 2);
+            SetupTextBox(_glClient, 3, _initial.GlobalClientDir, 3);
+            _cnLauncher.TextChanged += delegate { OnLauncherChanged(0); };
+            _glLauncher.TextChanged += delegate { OnLauncherChanged(1); };
             _cnClient.TextChanged += OnPathChanged;
             _glClient.TextChanged += OnPathChanged;
-            _cnLauncher.TextChanged += OnPathChanged;
-            _glLauncher.TextChanged += OnPathChanged;
             _timer.Interval = 40;
             _timer.Tick += OnTick;
             _timer.Start();
+            SyncAutoClients();
             Rescan();
-            _statusMessage = "浏览或直接输入文件夹路径；客户端目录会自动扫描已安装的 UHD / HD / SD 档位。";
+            _statusMessage = "先选启动器文件夹，客户端目录将自动识别并置灰；未识别时可手动添加。";
             _statusError = false;
         }
 
         private void ComputeInputRects(int index)
         {
             float cardY = index < 2 ? 108f : 368f;
-            bool launcher = index == 1 || index == 3;
-            _inputRects[index] = new RectangleF(66f, cardY + (launcher ? 186f : 82f), 1032f, 42f);
-            _browseRects[index] = new RectangleF(1110f, cardY + (launcher ? 186f : 82f), 104f, 42f);
+            bool client = index == 1 || index == 3;
+            float y = cardY + (client ? 148f : 76f);
+            _inputRects[index] = new RectangleF(66f, y, 1032f, 42f);
+            _browseRects[index] = new RectangleF(1110f, y, 104f, 42f);
         }
 
         private void SetupTextBox(TextBox box, int index, string text, int tabIndex)
@@ -167,6 +171,100 @@ namespace WuWaSwitch
         {
             try { return ResourceTierScanner.Scan(SettingsPathResolver.CanonicalClient(clientText)); }
             catch { return ResourceTierScanner.Scan(CleanPath(clientText)); }
+        }
+
+        private static string DerivedClientPath(string launcherText)
+        {
+            try
+            {
+                string launcher = SettingsPathResolver.CanonicalLauncher(launcherText);
+                return Path.GetFullPath(Path.Combine(launcher, "Wuthering Waves Game"));
+            }
+            catch { return ""; }
+        }
+
+        private static bool TryDetectClient(string launcherText, out string clientPath)
+        {
+            clientPath = null;
+            string derived = DerivedClientPath(launcherText);
+            if (String.IsNullOrEmpty(derived)) return false;
+            try
+            {
+                string launcher = SettingsPathResolver.CanonicalLauncher(launcherText);
+                if (!File.Exists(Path.Combine(launcher, "launcher.exe"))) return false;
+                ResourceScanInfo scan = ResourceTierScanner.Scan(derived);
+                if (!scan.LooksLikeGame || String.IsNullOrEmpty(scan.PreferredTier)) return false;
+                clientPath = derived;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private void SyncAutoClients()
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                TextBox launcher = i == 0 ? _cnLauncher : _glLauncher;
+                TextBox client = i == 0 ? _cnClient : _glClient;
+                string detected;
+                if (TryDetectClient(launcher.Text, out detected))
+                {
+                    _clientAuto[i] = true;
+                    client.Text = detected;
+                }
+                else
+                {
+                    _clientAuto[i] = false;
+                }
+                ApplyClientAutoMode(i);
+            }
+        }
+
+        private void OnLauncherChanged(int regionIndex)
+        {
+            TextBox launcher = regionIndex == 0 ? _cnLauncher : _glLauncher;
+            TextBox client = regionIndex == 0 ? _cnClient : _glClient;
+            string detected;
+            _busy = true;
+            try
+            {
+                if (TryDetectClient(launcher.Text, out detected))
+                {
+                    _clientAuto[regionIndex] = true;
+                    if (!String.Equals(client.Text, detected, StringComparison.OrdinalIgnoreCase))
+                        client.Text = detected;
+                    ApplyClientAutoMode(regionIndex);
+                    _statusMessage = "已根据启动器路径自动识别客户端目录（灰色只读）；更改启动器路径可重新识别。";
+                }
+                else
+                {
+                    bool wasAuto = _clientAuto[regionIndex];
+                    _clientAuto[regionIndex] = false;
+                    if (wasAuto) client.Text = DerivedClientPath(launcher.Text);
+                    ApplyClientAutoMode(regionIndex);
+                    _statusMessage = "未自动识别到客户端目录，已切换为手动添加，请浏览或输入客户端路径。";
+                }
+            }
+            finally { _busy = false; }
+            _statusError = false;
+            Rescan();
+            Invalidate();
+        }
+
+        private void ApplyClientAutoMode(int regionIndex)
+        {
+            bool auto = _clientAuto[regionIndex];
+            TextBox client = regionIndex == 0 ? _cnClient : _glClient;
+            client.ReadOnly = auto;
+            client.TabStop = !auto;
+            client.BackColor = auto ? Color.FromArgb(18, 24, 36) : Color.FromArgb(15, 24, 40);
+            client.ForeColor = auto ? Palette.Faint : Palette.Text;
+            client.Cursor = auto ? Cursors.Default : Cursors.IBeam;
+        }
+
+        private bool IsClientLocked(int inputIndex)
+        {
+            return (inputIndex == 1 || inputIndex == 3) && _clientAuto[inputIndex == 1 ? 0 : 1];
         }
 
         private void OnTick(object sender, EventArgs e)
@@ -267,26 +365,32 @@ namespace WuWaSwitch
                 using (Pen pen = new Pen(border, 1.15f)) g.DrawPath(pen, path);
             }
             using (SolidBrush dot = new SolidBrush(accentA)) g.FillEllipse(dot, r.X + 25f, r.Y + 23f, 8f, 8f);
-            Draw.Text(g, name + "  ·  客户端与启动器路径", CardTitle, Palette.Text, r.X + 42f, r.Y + 15f);
+            Draw.Text(g, name + "  ·  启动器与客户端路径", CardTitle, Palette.Text, r.X + 42f, r.Y + 15f);
             Draw.Text(g, lang + "  /  " + (String.IsNullOrEmpty(scan.AppId) ? "AppID 未识别" : "AppID " + scan.AppId) + "  /  " + (String.IsNullOrEmpty(scan.Version) ? "版本未识别" : "版本 " + scan.Version), TinyFont, Palette.Muted, r.Right - 340f, r.Y + 23f);
-            Draw.Text(g, "客户端文件夹", LabelFont, Palette.TextSoft, r.X + 27f, r.Y + 58f);
-            Draw.Text(g, "启动器文件夹", LabelFont, Palette.TextSoft, r.X + 27f, r.Y + 162f);
+            Draw.Text(g, "启动器文件夹", LabelFont, Palette.TextSoft, r.X + 27f, r.Y + 54f);
+            bool clientAuto = IsClientLocked(inputBase + 1);
+            Draw.Text(g, clientAuto ? "客户端文件夹（自动识别）" : "客户端文件夹（手动指定）", LabelFont,
+                clientAuto ? Palette.Faint : Palette.TextSoft, r.X + 27f, r.Y + 126f);
             for (int i = 0; i < 2; i++)
             {
                 int idx = inputBase + i;
+                bool locked = IsClientLocked(idx);
                 RectangleF box = _inputRects[idx];
-                Draw.FillRounded(g, box, 12f, Color.FromArgb(14, 23, 39));
-                bool focus = _hoverInput == idx;
+                Draw.FillRounded(g, box, 12f, locked ? Color.FromArgb(16, 22, 34) : Color.FromArgb(14, 23, 39));
+                bool focus = !locked && _hoverInput == idx;
                 Draw.StrokeRounded(g, box, 12f, focus ? Palette.Alpha(accentA, 155) : Color.FromArgb(46, 61, 91), 1.1f);
                 RectangleF br = _browseRects[idx];
                 int bi = 3 + idx;
-                float hover = _hoverAnim[bi];
-                Color btop = Palette.Mix(Color.FromArgb(24, 34, 54), accentA, 0.07f + hover * 0.1f);
+                float hover = locked ? 0f : _hoverAnim[bi];
+                Color btop = locked ? Color.FromArgb(19, 25, 38) :
+                    Palette.Mix(Color.FromArgb(24, 34, 54), accentA, 0.07f + hover * 0.1f);
                 Draw.FillRounded(g, br, 12f, btop);
-                Draw.StrokeRounded(g, br, 12f, Palette.Alpha(accentA, (int)(100 + hover * 110)), 1.05f);
-                Draw.TextCenter(g, "浏览…", ChipFont, Palette.Mix(Palette.TextSoft, Color.White, hover * 0.5f), br);
+                Draw.StrokeRounded(g, br, 12f, locked ? Color.FromArgb(42, 52, 72) :
+                    Palette.Alpha(accentA, (int)(100 + hover * 110)), 1.05f);
+                Draw.TextCenter(g, locked ? "自动识别" : "浏览…", ChipFont,
+                    locked ? Palette.Faint : Palette.Mix(Palette.TextSoft, Color.White, hover * 0.5f), br);
             }
-            float sy = r.Y + 132f;
+            float sy = r.Y + 202f;
             Draw.Text(g, "自动扫描", TinyFont, Palette.Muted, r.X + 27f, sy + 3f);
             float x = r.X + 105f;
             foreach (string tier in new string[] { "UHD", "HD", "SD" })
@@ -344,8 +448,14 @@ namespace WuWaSwitch
             _hoverClose = _closeRect.Contains(p);
             _hoverButton = -1; _hoverInput = -1;
             for (int i = 0; i < _buttonRects.Length; i++) if (_buttonRects[i].Contains(p)) { _hoverButton = i; break; }
-            for (int i = 0; i < _browseRects.Length; i++) if (_browseRects[i].Contains(p)) { _hoverButton = i + 3; break; }
-            for (int i = 0; i < _inputRects.Length; i++) if (_inputRects[i].Contains(p)) { _hoverInput = i; break; }
+            for (int i = 0; i < _browseRects.Length; i++)
+            {
+                if (_browseRects[i].Contains(p) && !IsClientLocked(i)) { _hoverButton = i + 3; break; }
+            }
+            for (int i = 0; i < _inputRects.Length; i++)
+            {
+                if (_inputRects[i].Contains(p) && !IsClientLocked(i)) { _hoverInput = i; break; }
+            }
             if (_hoverClose || _hoverButton >= 0 || _hoverInput >= 0) Cursor = Cursors.Hand;
             else if (p.Y < 84f) Cursor = Cursors.SizeAll;
             else Cursor = Cursors.Default;
@@ -364,7 +474,7 @@ namespace WuWaSwitch
             PointF p = DesignPoint(e.Location);
             if (_closeRect.Contains(p)) { Close(); return; }
             for (int i = 0; i < _browseRects.Length; i++)
-                if (_browseRects[i].Contains(p)) { Browse(i); return; }
+                if (_browseRects[i].Contains(p) && !IsClientLocked(i)) { Browse(i); return; }
             for (int i = 0; i < _buttonRects.Length; i++)
             {
                 if (!_buttonRects[i].Contains(p)) continue;
@@ -389,19 +499,20 @@ namespace WuWaSwitch
 
         private TextBox BoxFor(int index)
         {
-            if (index == 0) return _cnClient;
-            if (index == 1) return _cnLauncher;
-            if (index == 2) return _glClient;
-            return _glLauncher;
+            if (index == 0) return _cnLauncher;
+            if (index == 1) return _cnClient;
+            if (index == 2) return _glLauncher;
+            return _glClient;
         }
 
         private void Browse(int index)
         {
+            if (IsClientLocked(index)) return;
             using (FolderBrowserDialog dialog = new FolderBrowserDialog())
             {
-                dialog.Description = index == 0 ? "选择国服客户端文件夹（包含 Wuthering Waves.exe）" :
-                    index == 1 ? "选择国服官方启动器文件夹（包含 launcher.exe）" :
-                    index == 2 ? "选择国际服客户端文件夹（包含 Wuthering Waves.exe）" : "选择国际服官方启动器文件夹（包含 launcher.exe）";
+                dialog.Description = index == 0 ? "选择国服官方启动器文件夹（包含 launcher.exe）" :
+                    index == 1 ? "选择国服客户端文件夹（包含 Wuthering Waves.exe）" :
+                    index == 2 ? "选择国际服官方启动器文件夹（包含 launcher.exe）" : "选择国际服客户端文件夹（包含 Wuthering Waves.exe）";
                 dialog.ShowNewFolderButton = false;
                 TextBox box = BoxFor(index);
                 if (Directory.Exists(CleanPath(box.Text))) dialog.SelectedPath = CleanPath(box.Text);
@@ -416,13 +527,12 @@ namespace WuWaSwitch
         private void ResetDefaults()
         {
             AppSettings defaults = AppSettings.FromOptions(ManagerOptions.CreateUnconfiguredDefaults());
-            _cnClient.Text = defaults.ChinaClientDir;
             _cnLauncher.Text = defaults.ChinaLauncherDir;
-            _glClient.Text = defaults.GlobalClientDir;
             _glLauncher.Text = defaults.GlobalLauncherDir;
+            SyncAutoClients();
             Rescan();
             _statusError = false;
-            _statusMessage = "已填入工具默认路径；确认扫描结果后点「保存并应用」。";
+            _statusMessage = "已填入工具默认启动器路径；确认客户端识别与扫描结果后点「保存并应用」。";
         }
 
         private void SaveAndApply()
@@ -433,20 +543,20 @@ namespace WuWaSwitch
             {
                 desired.ChinaLaunchTier = _initial.ChinaLaunchTier;
                 desired.GlobalLaunchTier = _initial.GlobalLaunchTier;
+                desired.ChinaLauncherDir = SettingsPathResolver.CanonicalLauncher(_cnLauncher.Text);
+                desired.GlobalLauncherDir = SettingsPathResolver.CanonicalLauncher(_glLauncher.Text);
+                CheckLauncher(desired.ChinaLauncherDir, "国服");
+                CheckLauncher(desired.GlobalLauncherDir, "国际服");
                 string rawCnClient = SettingsPathResolver.CleanInput(_cnClient.Text);
                 string rawGlClient = SettingsPathResolver.CleanInput(_glClient.Text);
                 if (String.Equals(Path.GetFullPath(rawCnClient).TrimEnd('\\'), Path.GetFullPath(rawGlClient).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                     throw new SwitchException("国服客户端文件夹与国际服客户端文件夹不能填写同一个路径。");
-                desired.ChinaLauncherDir = SettingsPathResolver.CanonicalLauncher(_cnLauncher.Text);
-                desired.GlobalLauncherDir = SettingsPathResolver.CanonicalLauncher(_glLauncher.Text);
                 desired.ChinaClientDir = SettingsPathResolver.CanonicalClient(rawCnClient);
                 desired.GlobalClientDir = SettingsPathResolver.CanonicalClient(rawGlClient);
                 if (String.Equals(desired.ChinaClientDir, desired.GlobalClientDir, StringComparison.OrdinalIgnoreCase))
                     throw new SwitchException("两个客户端文件夹实际指向同一份游戏数据；请为两个区服分别选择各自的客户端。");
                 CheckClient(desired.ChinaClientDir, "国服");
                 CheckClient(desired.GlobalClientDir, "国际服");
-                CheckLauncher(desired.ChinaLauncherDir, "国服");
-                CheckLauncher(desired.GlobalLauncherDir, "国际服");
             }
             catch (Exception ex)
             {
@@ -509,9 +619,10 @@ namespace WuWaSwitch
                         g.Clear(Palette.BgBottom);
                         // Draw input text manually in the headless preview because child TextBoxes need a live window handle.
                         form.Render(g);
-                        string[] values = { form._cnClient.Text, form._cnLauncher.Text, form._glClient.Text, form._glLauncher.Text };
+                        string[] values = { form._cnLauncher.Text, form._cnClient.Text, form._glLauncher.Text, form._glClient.Text };
                         for (int i = 0; i < values.Length; i++)
-                            Draw.Text(g, values[i], InputFontBase, Palette.Text, form._inputRects[i].X + 14f, form._inputRects[i].Y + 11f);
+                            Draw.Text(g, values[i], InputFontBase, form.IsClientLocked(i) ? Palette.Faint : Palette.Text,
+                                form._inputRects[i].X + 14f, form._inputRects[i].Y + 11f);
                     }
                     bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
                 }

@@ -968,7 +968,6 @@ namespace WuWaSwitch
                     ReloadArchive();
                     if (result.Accounts.Count > 0) _selectedUid = result.Accounts[0];
                     Invalidate();
-                    ModernMessageBox.Show(this, "导入完成，原有记录未被覆盖或删除。\n\n" + String.Join("\n", result.Details.ToArray()), "抽卡档案", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 catch (Exception ex)
                 {
@@ -1064,10 +1063,13 @@ namespace WuWaSwitch
             ReloadArchive();
             _statusMessage = GachaRules.MaskUid(result.Uid) + "：官方返回 " + result.Received + " 条，新增 " + result.Added + " 条，档案共 " + result.Total + " 条" + (result.Partial ? "（部分卡池失败）" : "。");
             Invalidate();
-            string text = "同步完成\n\n账号：" + GachaRules.RegionName(result.Region) + " " + GachaRules.MaskUid(result.Uid) +
-                "\n官方本次返回：" + result.Received + " 条\n新增：" + result.Added + " 条\n档案现有：" + result.Total + " 条" +
-                (result.Partial ? "\n\n部分卡池未成功（已保留成功获取的数据）：\n" + String.Join("\n", result.Warnings.Take(4).ToArray()) : "\n\n全部 13 个卡池请求成功，已更新完整同步时间。");
-            ModernMessageBox.Show(this, text, "抽卡同步完成", MessageBoxButtons.OK, result.Partial ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+            if (result.Partial)
+            {
+                string text = "同步部分完成\n\n账号：" + GachaRules.RegionName(result.Region) + " " + GachaRules.MaskUid(result.Uid) +
+                    "\n官方本次返回：" + result.Received + " 条\n新增：" + result.Added + " 条\n档案现有：" + result.Total + " 条" +
+                    "\n\n部分卡池未成功（已保留成功获取的数据）：\n" + String.Join("\n", result.Warnings.Take(4).ToArray());
+                ModernMessageBox.Show(this, text, "抽卡同步部分完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
             TryAutoSyncWebDav(result.Added);
         }
 

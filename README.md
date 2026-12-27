@@ -124,11 +124,12 @@ Start-Process -FilePath "$dir\Client-Win64-Shipping.exe" -ArgumentList '-krqlv=u
 
 ### 可手动指定的路径
 
-| 区域 | 客户端文件夹 | 启动器文件夹 |
+| 区域 | 启动器文件夹 | 客户端文件夹 |
 |---|---|---|
-| 国服 | 当前默认 `E:\WuWa Switch\library\cn\game` | 当前默认 `E:\KuroGames Launcher` |
-| 国际服 | 当前默认 `E:\WuWa Switch\library\global\game` | 当前默认 `E:\KuroGames Launcher oversea\KuroGames Launcher` |
+| 国服 | 当前默认 `E:\KuroGames Launcher` | 自动识别启动器旁 `Wuthering Waves Game` |
+| 国际服 | 当前默认 `E:\KuroGames Launcher oversea\KuroGames Launcher` | 自动识别启动器旁 `Wuthering Waves Game` |
 
+- 设置窗口先填启动器文件夹；若启动器旁的 `Wuthering Waves Game` 是有效的游戏客户端，客户端路径会自动识别并显示为灰色只读（「自动识别」按钮不可点）。若未识别到有效客户端，客户端输入会自动切换为可编辑/可浏览的手动添加模式。
 - 客户端文件夹是包含 `Wuthering Waves.exe` 与 `Client\Binaries\Win64\Client-Win64-Shipping.exe` 的游戏数据目录。设置只做展开环境变量、去引号、转完整路径的规范化，**直接使用填入的路径**：不再把启动器旁 `Wuthering Waves Game` 映射到 `library\<区服>\game`，也不再解析目录联接/符号链接到最终目标。
 - 请填写两个区服各自的真实游戏数据目录。若填入的是切换台维护的启动器联接，会按字面路径使用，可能因两个区服指向同一活动快照或形成 `active → 启动器联接 → active` 循环而在保存时被拒绝；切换时只改 `active\game` 活动入口，不会用联接覆盖真实游戏目录。
 - 启动器文件夹是包含 `launcher.exe` 的官方启动器目录，可分别指定国服与国际服。两个区的客户端不能指向同一目录。

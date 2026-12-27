@@ -421,12 +421,15 @@ namespace WuWaSwitch
             SetBusy(false);
             string detail = result.Details.Count > 0 ? "\n" + String.Join("\n", result.Details.Take(6).ToArray()) : "";
             SetStatus((result.Success ? "成功：" : "失败：") + result.Message, result.Success ? 2 : 3);
-            try
+            if (!result.Success)
             {
-                ModernMessageBox.Show(this, result.Message + detail, result.Success ? "WebDAV 完成" : "WebDAV 未完成",
-                    MessageBoxButtons.OK, result.Success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                try
+                {
+                    ModernMessageBox.Show(this, result.Message + detail, "WebDAV 未完成",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                catch { }
             }
-            catch { }
         }
 
         private void SetStatus(string text, int kind)
