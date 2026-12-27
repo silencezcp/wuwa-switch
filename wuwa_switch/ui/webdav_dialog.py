@@ -308,6 +308,8 @@ class WebDavForm(QDialog):
                                180 if self._check_hover else 130),
                           1.2 if self._check_hover else 1.15)
 
+        _text(p, "启用自动同步（抽卡数据更新后提示并同步）", F_LABEL,
+              _mix(MUTED, TEXT, 0.38 + self._check_hover * 0.22), 86, 488)
         _text(p, wd.CREDENTIAL_NOTE, F_NOTE, MUTED, NOTE_RECT.x(), NOTE_RECT.y() + 4)
         for i in range(4):
             self._draw_button(p, i)
