@@ -27,7 +27,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QMenu,
-    QMessageBox,
     QSystemTrayIcon,
     QWidget,
 )
@@ -39,6 +38,7 @@ from ..account import AccountData, AccountSnapshot, load_cached_snapshot, snapsh
 from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo
 from ..region import Region, display_name, parse_region, region_key
 from ..settings import AppSettings, AppSettingsStore, SettingsApplier
+from . import message_dialog as md
 from .settings_dialog import SettingsDialog
 from .theme import app_icon_path
 from .windowing import align_to_parent
@@ -903,22 +903,10 @@ class MainWindow(QWidget):
         self.update()
 
     def _show_error(self, message: str) -> None:
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Critical)
-        box.setWindowTitle(APP_TITLE)
-        box.setText("操作未完成")
-        box.setInformativeText(message)
-        box.setStandardButtons(QMessageBox.StandardButton.Ok)
-        box.exec()
+        md.error(self, "操作未完成", message)
 
     def _show_warning(self, title: str, message: str) -> None:
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle(APP_TITLE)
-        box.setText(title)
-        box.setInformativeText(message)
-        box.setStandardButtons(QMessageBox.StandardButton.Ok)
-        box.exec()
+        md.warning(self, title, message)
 
     # ------------------------------------------------------------------ 绘制主流程
     def paintEvent(self, event):  # noqa: N802
@@ -1967,15 +1955,8 @@ class MainWindow(QWidget):
         info = self._status.for_region(region) if self._status and self._status.regions else None
         message = td.describe_offer(
             region, tier, plan, getattr(info, "installed_tiers", None), self._integrity.get((region, tier)))
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle(APP_TITLE)
-        box.setText("下载 {} 画质资源 · 需要 {}（{} 项）".format(
-            upper, td.format_bytes(plan.total_bytes), len(plan.items)))
-        box.setInformativeText(message)
-        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        box.setDefaultButton(QMessageBox.StandardButton.No)
-        if box.exec() != QMessageBox.StandardButton.Yes:
+        if not md.confirm(self, "下载 {} 画质资源".format(upper), message,
+                          ok_text="开始下载", cancel_text="取消"):
             self._flash("已取消下载 " + upper + " 资源")
             return
         self._start_tier_download(region, tier, plan)

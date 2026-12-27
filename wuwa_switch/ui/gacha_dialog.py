@@ -9,11 +9,12 @@ import subprocess
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox,
+    QApplication, QDialog, QFileDialog,
 )
 
 from .. import gacha_data as gd
 from ..gacha_icons import get_icons, is_weapon
+from . import message_dialog as md
 from .painter import (
     AMBER,
     BASE_H,
@@ -278,7 +279,7 @@ class GachaDialog(QDialog):
                          "（部分卡池失败）" if result.partial else "")
                 self._status_error = result.partial
                 if result.partial:
-                    QMessageBox.warning(self, "同步未完成", "\n".join(result.warnings[:6]))
+                    md.warning(self, "同步未完成", "\n".join(result.warnings[:6]))
                 self._maybe_auto_sync(result.added)
             elif isinstance(result, tuple) and len(result) == 3 and isinstance(result[0], int):
                 received, added, accounts = result
@@ -295,7 +296,7 @@ class GachaDialog(QDialog):
             self._status_error = True
             self._status_message = message.splitlines()[0] if message else "操作失败。"
             self.update()
-            QMessageBox.warning(self, "抽卡档案", message)
+            md.warning(self, "抽卡档案", message)
 
         self._worker = _Worker(fn, *args)
         self._worker.done.connect(on_done)
@@ -310,13 +311,11 @@ class GachaDialog(QDialog):
         settings = load_settings(self._store.root_dir)
         if not settings.should_auto_sync(new_records) or not settings.password:
             return
-        answer = QMessageBox.question(
+        if not md.confirm(
             self, "抽卡云同步",
             "本次新增 {} 条抽卡记录，是否立即同步到 WebDAV？".format(new_records),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+            ok_text="立即同步", cancel_text="暂不同步",
+        ):
             return
         self._run_async(lambda: WebDavSync(settings, self._store).sync())
 
@@ -327,7 +326,9 @@ class GachaDialog(QDialog):
             self.update()
             self._run_async(gd.sync_latest_from_logs, self._store)
         elif action == "sync-link":
-            url, ok = QInputDialog.getText(self, "粘贴链接同步", "请粘贴游戏内「唤取 → 唤取记录」页面的完整链接：")
+            url, ok = md.ask_text(
+                self, "粘贴链接同步", "请粘贴游戏内「唤取 → 唤取记录」页面的完整链接：",
+                placeholder="https://...")
             if ok and url.strip():
                 self._status_message = "正在从官方接口同步卡池…"
                 self.update()
@@ -339,7 +340,7 @@ class GachaDialog(QDialog):
                     with open(path, encoding="utf-8-sig") as fh:
                         text = fh.read()
                 except OSError as exc:
-                    QMessageBox.warning(self, "导入失败", str(exc))
+                    md.warning(self, "导入失败", str(exc))
                     return
                 self._run_async(gd.import_json, self._store, text)
         elif action == "export-one":
@@ -354,7 +355,7 @@ class GachaDialog(QDialog):
                     self._status_message = "已导出 UID {} 的 {} 条抽卡记录。".format(gd.mask_uid(account.uid), n)
                     self.update()
                 except gd.GachaException as exc:
-                    QMessageBox.warning(self, "导出失败", str(exc))
+                    md.warning(self, "导出失败", str(exc))
         elif action == "export-all":
             path, _ = QFileDialog.getSaveFileName(self, "导出全部账号", "wuwa-gacha-bundle.json", "JSON 文件 (*.json)")
             if path:
@@ -363,7 +364,7 @@ class GachaDialog(QDialog):
                     self._status_message = "已导出全部 {} 条抽卡记录。".format(n)
                     self.update()
                 except gd.GachaException as exc:
-                    QMessageBox.warning(self, "导出失败", str(exc))
+                    md.warning(self, "导出失败", str(exc))
         elif action == "open-dir":
             os.makedirs(self._store.root_dir, exist_ok=True)
             try:

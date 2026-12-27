@@ -6,7 +6,7 @@ import math
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog
 
 from ..core import Manager, ManagerOptions
 from ..region import Region
@@ -17,6 +17,7 @@ from ..tier_cleanup import (
     format_bytes,
     plan_for,
 )
+from . import message_dialog as md
 from .painter import (
     BG_BOTTOM,
     BG_TOP,
@@ -230,7 +231,7 @@ class CleanupDialog(QDialog):
             self._status_error = True
             self._status_message = "检测到游戏 / 官方启动器 / 更新器仍在运行，已阻止删除。"
             self.update()
-            QMessageBox.warning(
+            md.warning(
                 self, "无法删除 " + TIER_UPPER[tier_index] + " 资源",
                 "检测到游戏 / 官方启动器 / 更新器仍在运行，无法删除画质资源。\n\n请先完全退出游戏与官方启动器后再试。",
             )
@@ -261,12 +262,10 @@ class CleanupDialog(QDialog):
             detail += "\n\n注意：{} 是{}当前唯一已安装的档位，删除后将无法启动游戏，直到重新下载任一档位。".format(
                 upper, slot["name"]
             )
-        answer = QMessageBox.warning(
+        if not md.confirm(
             self, "删除 {} {} 资源".format(slot["name"], upper), detail,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+            ok_text="永久删除", cancel_text="取消", danger=True,
+        ):
             return
 
         self._busy = True
@@ -305,7 +304,7 @@ class CleanupDialog(QDialog):
             self._status_message = "删除 {} {} 未完全成功。".format(slot["name"], upper)
             self.update()
             message = failure or ("\n".join(errors) if errors else "未知错误")
-            QMessageBox.warning(self, "删除未完成", "删除未完全成功：\n\n" + message + "\n\n未删除的部分保留原样，可排除占用后重试。")
+            md.warning(self, "删除未完成", "删除未完全成功：\n\n" + message + "\n\n未删除的部分保留原样，可排除占用后重试。")
 
     # ------------------------------------------------------------------ 动画与绘制
     def _tick(self) -> None:

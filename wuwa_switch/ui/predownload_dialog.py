@@ -8,11 +8,12 @@ import time
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QLinearGradient, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QDialog, QMessageBox
+from PySide6.QtWidgets import QDialog
 
 from .. import predownload as pd
 from ..core import ManagerOptions
 from ..region import Region
+from . import message_dialog as md
 from .painter import (
     DANGER, FAINT, MUTED, SUCCESS, TEXT, TEXT_SOFT,
     _col, _elide, _fill_round, _font, _grad, _glow, _mix,
@@ -250,13 +251,11 @@ class PredownloadDialog(QDialog):
 
     def closeEvent(self, event) -> None:
         if self._working:
-            answer = QMessageBox.warning(
+            if not md.confirm(
                 self, "任务进行中",
                 "预下载仍在后台进行，关闭窗口不会中断下载，但不再显示进度。",
-                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Ok,
-            )
-            if answer != QMessageBox.StandardButton.Ok:
+                ok_text="仍然关闭", cancel_text="继续查看", default_ok=True,
+            ):
                 event.ignore()
                 return
         if self._worker is not None and self._worker.isRunning():

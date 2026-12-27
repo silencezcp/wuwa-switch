@@ -46,8 +46,6 @@ QMenu::item {
 QMenu::item:selected { background: #0078d7; color: #ffffff; }
 QMenu::item:disabled { color: #6f88a3; }
 QMenu::separator { height: 1px; background: rgba(130, 170, 210, 0.25); margin: 4px 8px; }
-QMessageBox, QInputDialog { background: #0d1a2a; }
-QMessageBox QLabel, QInputDialog QLabel { background: transparent; color: #e8f1fb; }
 QAbstractItemView, QTreeView, QListView, QTableView, QColumnView {
     background: #102033;
     alternate-background-color: #14263c;
@@ -294,6 +292,15 @@ QPushButton#dialogPrimary {
 }
 QPushButton#dialogPrimary:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8debff, stop:1 #9cb2ff); }
 QPushButton#dialogPrimary:disabled { background: rgba(120, 145, 170, 0.25); color: #6c8299; }
+QPushButton#dialogPrimary[kind="danger"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff9a7c, stop:1 #f0605a);
+    color: #ffffff;
+}
+QPushButton#dialogPrimary[kind="danger"]:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ffb097, stop:1 #f87a72);
+}
+QPushButton#dialogPrimary[kind="danger"]:disabled { background: rgba(140, 110, 105, 0.25); color: #8a7a78; }
+QLineEdit:focus, QComboBox:focus { border: 1px solid rgba(120, 200, 255, 0.75); }
 """ % {"text": TEXT, "muted": MUTED, "cn": CN_COLOR, "gl": GLOBAL_COLOR}
 
 

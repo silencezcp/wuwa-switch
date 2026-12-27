@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QLineEdit,
-    QMessageBox,
 )
 
 from ..core import ManagerOptions, SwitchException
@@ -26,6 +25,7 @@ from ..settings import (
     SettingsPathResolver,
     detect_client_beside_launcher,
 )
+from . import message_dialog as md
 from .painter import (
     BG_BOTTOM,
     CN_A,
@@ -457,7 +457,7 @@ class SettingsDialog(QDialog):
             self._status_error = True
             self._status_message = "路径验证失败：" + str(exc)
             self.update()
-            QMessageBox.warning(self, "路径设置无效", str(exc))
+            md.warning(self, "路径设置无效", str(exc))
             return
 
         self._busy = True
@@ -475,4 +475,4 @@ class SettingsDialog(QDialog):
             self._status_error = True
             self._status_message = "设置未应用：" + str(exc)
             self.update()
-            QMessageBox.warning(self, "设置未应用", str(exc) + "\n\n原设置与现有入口保持不变。")
+            md.warning(self, "设置未应用", str(exc) + "\n\n原设置与现有入口保持不变。")
