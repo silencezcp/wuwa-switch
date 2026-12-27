@@ -79,15 +79,20 @@ def main() -> int:
         print("[release] updated", tag)
 
     rid = release["id"]
-    existing = {a.get("name"): a.get("id") for a in release.get("assets", [])}
+    attach_url = API + "/releases/" + str(rid) + "/attach_files?access_token=" + encoded_token
+    attached = request(attach_url)
+    existing: dict[str, list[int]] = {}
+    for a in attached if isinstance(attached, list) else []:
+        if a.get("id") is not None and a.get("name"):
+            existing.setdefault(a["name"], []).append(a["id"])
     for rel in ASSETS:
         path = ROOT / rel
         if not path.exists():
             print("[release] missing", path)
             continue
-        if path.name in existing:
+        for old_id in existing.get(path.name, []):
             try:
-                request(API + "/releases/" + str(rid) + "/attach_files/" + str(existing[path.name]) +
+                request(API + "/releases/" + str(rid) + "/attach_files/" + str(old_id) +
                         "?access_token=" + encoded_token, "DELETE")
             except Exception as exc:
                 print("[release] delete old asset warning:", exc)
