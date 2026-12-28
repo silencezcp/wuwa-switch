@@ -494,25 +494,69 @@ def _download_one(item: DownloadItem, slots: list[int], slot_map: dict[int, int]
             next_slot[0] += 1
         slot = slot_map[tid]
     last = ""
-    for attempt in range(3):
-        tmp = item.local_path + ".temp"
+    tmp = item.local_path + ".temp"
+    for _attempt in range(3):
         try:
             os.makedirs(os.path.dirname(item.local_path), exist_ok=True)
-            req = urllib.request.Request(item.url, headers={"Accept": "*/*", "User-Agent": USER_AGENT})
+            existing = 0
             md5 = hashlib.md5()
-            done = 0
-            with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as fh:
-                while True:
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    md5.update(chunk)
-                    done += len(chunk)
+            if os.path.isfile(tmp):
+                existing = os.path.getsize(tmp)
+                if existing > item.entry.size:
+                    os.remove(tmp)
+                    existing = 0
+                elif existing > 0:
+                    # 上次留下的临时文件：先补齐已有部分的 MD5，便于续传后整文件校验
+                    with open(tmp, "rb") as fh:
+                        while True:
+                            chunk = fh.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            md5.update(chunk)
+            if existing == item.entry.size and existing > 0:
+                if md5.hexdigest().lower() == item.entry.md5.lower():
+                    os.replace(tmp, item.local_path)
                     with lock:
-                        slots[slot] = done
-                        if progress:
-                            progress(result.bytes + sum(slots), 0, 0, 0)
+                        completed[0] += 1
+                        result.downloaded += 1
+                        result.bytes += item.entry.size
+                        slots[slot] = 0
+                    return
+                os.remove(tmp)
+                existing = 0
+                md5 = hashlib.md5()
+            headers = {"Accept": "*/*", "User-Agent": USER_AGENT}
+            if existing > 0:
+                # 断点续传：只请求缺失区间；服务端不支持 Range 时自动回退为完整下载
+                headers["Range"] = "bytes={}-".format(existing)
+            req = urllib.request.Request(item.url, headers=headers)
+            done = existing
+            with lock:
+                slots[slot] = existing
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                status = getattr(resp, "status", None) or resp.getcode()
+                if existing and status != 206:
+                    done = 0
+                    md5 = hashlib.md5()
+                    mode = "wb"
+                elif existing:
+                    mode = "r+b"
+                else:
+                    mode = "wb"
+                with open(tmp, mode) as fh:
+                    if mode == "r+b":
+                        fh.seek(existing)
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        md5.update(chunk)
+                        done += len(chunk)
+                        with lock:
+                            slots[slot] = done
+                            if progress:
+                                progress(result.bytes + sum(slots), 0, 0, 0)
             if done != item.entry.size:
                 raise RuntimeError("文件大小不符：{} != {}".format(done, item.entry.size))
             if md5.hexdigest().lower() != item.entry.md5.lower():
@@ -527,7 +571,8 @@ def _download_one(item: DownloadItem, slots: list[int], slot_map: dict[int, int]
         except Exception as exc:  # noqa: BLE001 - 重试三次
             last = str(exc)
             try:
-                if os.path.isfile(tmp):
+                # 临时文件保留已下载前缀，重试或下次下载可继续续传；超出预期大小时丢弃
+                if os.path.isfile(tmp) and os.path.getsize(tmp) > item.entry.size:
                     os.remove(tmp)
             except OSError:
                 pass

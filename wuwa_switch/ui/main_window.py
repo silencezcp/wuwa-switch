@@ -10,7 +10,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QClipboard,
     QColor,
@@ -1990,6 +1990,39 @@ class MainWindow(QWidget):
                 self.showMinimized()
         else:
             super().keyPressEvent(event)
+
+    def _sync_anim_timer(self) -> None:
+        """窗口最小化、隐藏到托盘或游戏遮挡时暂停动画与轮询，恢复显示后再继续，减少后台占用。"""
+        anim = getattr(self, "_anim", None)
+        if anim is None:
+            return
+        active = self.isVisible() and not self.isMinimized()
+        poll = getattr(self, "_poll", None)
+        if active:
+            if not anim.isActive():
+                anim.start()
+            if poll is not None and not poll.isActive():
+                poll.start()
+                if getattr(self, "_status", None) is not None:
+                    QTimer.singleShot(0, lambda: self._refresh(include_sizes=False))
+        else:
+            if anim.isActive():
+                anim.stop()
+            if poll is not None and poll.isActive():
+                poll.stop()
+
+    def showEvent(self, event):  # noqa: N802
+        super().showEvent(event)
+        self._sync_anim_timer()
+
+    def hideEvent(self, event):  # noqa: N802
+        super().hideEvent(event)
+        self._sync_anim_timer()
+
+    def changeEvent(self, event):  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_anim_timer()
 
     def closeEvent(self, event):  # noqa: N802
         if not self._allow_close and self._tray is not None and self._tray.isVisible():

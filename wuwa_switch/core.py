@@ -539,10 +539,17 @@ class Manager:
             handle.write(content)
         os.replace(temp, self._options.state_file)
 
+    _LOG_ROTATE_BYTES = 2 * 1024 * 1024
+
     def log(self, message: str) -> None:
         try:
             log_file = self._options.log_file
             os.makedirs(os.path.dirname(log_file), exist_ok=True)
+            try:
+                if os.path.getsize(log_file) >= self._LOG_ROTATE_BYTES:
+                    os.replace(log_file, log_file + ".1")
+            except OSError:
+                pass
             line = datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "  " + message + "\r\n"
             for _ in range(4):
                 try:
