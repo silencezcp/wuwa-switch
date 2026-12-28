@@ -80,7 +80,7 @@ try {
     # ---- 源码哈希与版本号
     $sourceFiles = @()
     $sourceFiles += Get-ChildItem -LiteralPath (Join-Path $root 'wuwa_switch') -Recurse -File -Filter *.py
-    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'main.py'), (Join-Path $root 'requirements.txt'), (Join-Path $root 'pyappify.yml'), (Join-Path $root 'tools\slim_package.py')
+    $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'main.py'), (Join-Path $root 'requirements.txt'), (Join-Path $root 'pyappify.yml'), (Join-Path $root 'tools\slim_package.py'), (Join-Path $root 'tools\patch_launcher.py')
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\app-icon.png'), (Join-Path $root 'assets\app.ico'), (Join-Path $root 'assets\wuwa-logo.png')
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'assets\bg\official-bg.mp4') -ErrorAction SilentlyContinue
     $sourceFiles += Get-Item -LiteralPath (Join-Path $root 'tools\bin\rcedit-x64.exe') -ErrorAction SilentlyContinue
@@ -186,6 +186,9 @@ try {
     # 将启动器图标从 pyappify 默认图标替换为鸣潮图标（资源管理器、任务栏与安装器内嵌 exe 同步生效）
     & $rcedit (Join-Path $out 'WuWa-Switch.exe') --set-icon (Join-Path $root 'assets\app.ico') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "rcedit failed with exit code $LASTEXITCODE" }
+    # 启动器自动启动应用前默认固定等待 10 秒，缩短为 1 秒
+    & $python tools\patch_launcher.py (Join-Path $out 'WuWa-Switch.exe') 1
+    if ($LASTEXITCODE -ne 0) { throw 'launcher delay patch failed' }
     Copy-Item -LiteralPath (Join-Path $root 'pyappify.yml') -Destination (Join-Path $out 'pyappify.yml') -Force
     foreach ($extra in @('logs', 'EBWebView')) {
         $extraPath = Join-Path $out $extra
