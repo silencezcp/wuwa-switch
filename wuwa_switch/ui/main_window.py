@@ -239,6 +239,7 @@ class MainWindow(QWidget):
         self._selected = Region.GLOBAL
         self._user_selected = False
         self._refreshing = False
+        self._refresh_sizes_pending = False
         self._workers: set[_Worker] = set()
         self._allow_close = False
         self._tray: QSystemTrayIcon | None = None
@@ -972,8 +973,11 @@ class MainWindow(QWidget):
 
     def _refresh(self, include_sizes: bool = False) -> None:
         if self._refreshing:
+            if include_sizes:
+                self._refresh_sizes_pending = True
             return
         self._refreshing = True
+        self._refresh_sizes_pending = False
 
         def work():
             status = self._manager.inspect(include_sizes)
@@ -982,6 +986,13 @@ class MainWindow(QWidget):
             except Exception:
                 settings = None
             return status, settings
+
+        def run_pending_sizes() -> bool:
+            if not self._refresh_sizes_pending:
+                return False
+            self._refresh_sizes_pending = False
+            self._refresh(True)
+            return True
 
         def done(result):
             self._refreshing = False
@@ -1007,10 +1018,12 @@ class MainWindow(QWidget):
                 if settings.global_launch_tier:
                     self._launch_tiers[Region.GLOBAL] = settings.global_launch_tier.lower()
             self.update()
+            run_pending_sizes()
 
         def failed(message):
             self._refreshing = False
             self._flash("刷新失败：" + message, error=True)
+            run_pending_sizes()
 
         self._run_bg(work, done, failed)
 
@@ -2349,7 +2362,7 @@ class MainWindow(QWidget):
                 if str(self._launch_tiers.get(region, "")).lower() == tier:
                     self._launch_tiers.pop(region, None)
             self._invalidate_integrity(clear=True)
-            self._refresh(False)
+            self._refresh(True)
             self._start_integrity_check()
 
     def _open_settings(self) -> None:
