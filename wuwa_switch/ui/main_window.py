@@ -309,7 +309,8 @@ class MainWindow(QWidget):
         self._account_snapshots: dict[Region, AccountSnapshot] = {}
         self._account_errors: dict[Region, str] = {}
         self._account_busy = False
-        self._account_last_attempt = time.time()
+        self._account_busy_region: Region | None = None
+        self._account_last_attempt: dict[Region, float] = {}
         self._drag_offset: QPoint | None = None
         self._pill_width = 190.0
 
@@ -624,17 +625,39 @@ class MainWindow(QWidget):
             self._integrity_restart = True
         self.update()
 
-    def _refresh_accounts(self) -> None:
-        region = self._selected
-        if region not in self._account_snapshots:
-            cached = load_cached_snapshot(region)
-            if cached is not None:
-                self._account_snapshots[region] = cached
-                self.update()
+    def _show_cached_account(self, region: Region) -> None:
+        if region in self._account_snapshots:
+            return
+        cached = load_cached_snapshot(region)
+        if cached is not None:
+            self._account_snapshots[region] = cached
+            self.update()
+
+    def _account_due(self, region: Region, now: float) -> bool:
+        last = self._account_last_attempt.get(region)
+        return last is None or now - last >= 300
+
+    def _refresh_due_account(self) -> None:
+        """按 5 分钟周期补刷到期的区服（当前所选区优先）。"""
         if self._account_busy:
             return
+        now = time.time()
+        for region in (self._selected, Region.CHINA, Region.GLOBAL):
+            if self._account_due(region, now):
+                self._refresh_accounts(region)
+                return
+
+    def _refresh_accounts(self, region: Region | None = None, force: bool = False) -> None:
+        region = region or self._selected
+        self._show_cached_account(region)
+        if self._account_busy:
+            return
+        now = time.time()
+        if not force and not self._account_due(region, now):
+            return
         self._account_busy = True
-        self._account_last_attempt = time.time()
+        self._account_busy_region = region
+        self._account_last_attempt[region] = now
 
         def work():
             return region, snapshot_for(region, allow_live=True)
@@ -642,19 +665,19 @@ class MainWindow(QWidget):
         def done(result):
             reg, snap = result
             self._account_busy = False
+            self._account_busy_region = None
             self._account_errors.pop(reg, None)
             if snap is not None:
                 self._account_snapshots[reg] = snap
             self.update()
-            if reg is not self._selected:
-                self._refresh_accounts()
+            self._refresh_due_account()
 
         def err(message):
             self._account_busy = False
+            self._account_busy_region = None
             self._account_errors[region] = message
             self.update()
-            if region is not self._selected:
-                self._refresh_accounts()
+            self._refresh_due_account()
 
         self._run_bg(work, done, err, show_error=False)
 
@@ -937,12 +960,8 @@ class MainWindow(QWidget):
             self._tier_hover[i] += ((1.0 if self._hover_tier == i else 0.0) - self._tier_hover[i]) * step
         if self._tier_dl_active:
             self._update_tier_download_busy()
-        if (
-            not self._account_busy
-            and self.isVisible()
-            and time.time() - self._account_last_attempt >= 300
-        ):
-            self._refresh_accounts()
+        if not self._account_busy and self.isVisible():
+            self._refresh_due_account()
         if (
             hasattr(self, "_integrity_busy")
             and not self._integrity_busy
@@ -1252,6 +1271,7 @@ class MainWindow(QWidget):
         a1, a2 = self._accent(self._selected)
         snapshot = self._account_snapshots.get(self._selected)
         error = self._account_errors.get(self._selected, "")
+        busy_here = self._account_busy and self._account_busy_region is self._selected
         _fill_round(p, rect, 22, _grad(rect,
             _mix((23, 31, 51), a1, 0.055 if snapshot else 0.025),
             _mix((15, 23, 41), a2, 0.04), 95))
@@ -1273,7 +1293,7 @@ class MainWindow(QWidget):
                 if not error else "暂未取得实时数据：" + error + "  可在官方启动器首页加载后点右侧刷新。"
             )
             _text(p, rect.x() + 44, rect.y() + 50, detail, F_STATUS_DETAIL, TEXT_SOFT)
-            foot = "正在连接官方 SDK 接口…" if self._account_busy else (
+            foot = "正在连接官方 SDK 接口…" if busy_here else (
                 "自动刷新周期：每 5 分钟 · 仅只读本机官方启动器会话"
             )
             _text(p, rect.x() + 44, rect.y() + 73, foot, F_INDICATOR, MUTED)
@@ -1312,12 +1332,13 @@ class MainWindow(QWidget):
                                "先遣电台 · Lv." + str(d.battle_pass.level), format(d.battle_pass.week_exp, ","),
                                "/ " + format(d.battle_pass.week_max_exp, ","), "本周经验", (244, 200, 143), 3)
 
-        if self._account_busy:
+        if busy_here:
             status, status_color = "● 正在向官方接口刷新实时数据…", a1
         elif error:
             status, status_color = "● 缓存快照 · 实时刷新失败：" + error, AMBER
         elif snapshot.is_live:
-            next_sec = 300 - (time.time() - self._account_last_attempt)
+            last = self._account_last_attempt.get(self._selected)
+            next_sec = 300 - (time.time() - last) if last else 300.0
             status = "● 实时数据 · {} 更新 · 每 5 分钟自动刷新（下次约 {}）".format(snapshot.refreshed_at, _format_countdown(next_sec))
             status_color = (118, 224, 188)
         else:
@@ -1910,7 +1931,7 @@ class MainWindow(QWidget):
         elif hit == "cleanup":
             self._on_cleanup()
         elif hit == "account_refresh":
-            self._refresh_accounts()
+            self._refresh_accounts(force=True)
             self._flash("正在刷新实时账号数据…")
         elif hit == "primary" and PRIMARY_RECT.contains(pos):
             self._on_primary()
@@ -1932,7 +1953,7 @@ class MainWindow(QWidget):
         key = event.key()
         if key == Qt.Key.Key_F5:
             self._refresh(True)
-            self._refresh_accounts()
+            self._refresh_accounts(force=True)
             self._load_optional_data()
         elif key == Qt.Key.Key_Comma and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self._open_settings()
@@ -1974,9 +1995,9 @@ class MainWindow(QWidget):
     def _select(self, region: Region) -> None:
         self._selected = region
         self._user_selected = True
+        self._show_cached_account(region)
         if self._status is not None:
             self.update()
-        self._refresh_accounts()
         self._start_update_check()
 
     def _copy_redeem(self, region: Region) -> None:
