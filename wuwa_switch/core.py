@@ -933,7 +933,9 @@ class Manager:
         exe = os.path.join(directory, "Client-Win64-Shipping.exe")
         if not os.path.isfile(exe):
             raise SwitchException("找不到游戏主程序：" + exe)
-        arguments = "-krqlv=" + tier
+        from .toolbox import ToolboxSettings, build_launch_arguments
+
+        arguments = build_launch_arguments(tier, ToolboxSettings.load(self._options.app_root))
         self.log("LAUNCH-DIRECT " + region_key(region) + " -> " + exe + " " + arguments)
         try:
             proc_util.launch_detached(exe, arguments, cwd=directory)

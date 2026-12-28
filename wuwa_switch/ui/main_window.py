@@ -33,7 +33,9 @@ from PySide6.QtWidgets import (
 
 from .. import APP_TITLE
 from .. import background as bg_media
+from .. import process as proc_util
 from .. import tier_download as td
+from ..toolbox import PlayTimeTracker, ToolboxSettings
 from ..account import AccountData, AccountSnapshot, load_cached_snapshot, snapshot_for
 from ..integrity import TierReport
 from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo
@@ -267,6 +269,7 @@ class MainWindow(QWidget):
         self._hover_gacha = False
         self._hover_settings = False
         self._hover_cleanup = False
+        self._hover_toolbox = False
         self._hover_launcher = False
         self._hover_account_refresh = False
         self._hover_redeem = -1
@@ -284,6 +287,7 @@ class MainWindow(QWidget):
         self._gacha_hover = 0.0
         self._settings_hover = 0.0
         self._cleanup_hover = 0.0
+        self._toolbox_hover = 0.0
         self._launcher_hover = 0.0
         self._pure_hover = 0.0
         self._account_refresh_hover = 0.0
@@ -375,6 +379,23 @@ class MainWindow(QWidget):
         QTimer.singleShot(500, self._load_optional_data)
         if self._bg_anim is None:
             QTimer.singleShot(120, self._prepare_builtin_background)
+
+        # 游玩时长统计与库街区每日自动签到（独立于窗口可见性的后台定时器）
+        try:
+            self._playtime = PlayTimeTracker(self._manager.options.app_root)
+        except Exception:
+            self._playtime = None
+        self._play_timer = QTimer(self)
+        self._play_timer.setInterval(5000)
+        self._play_timer.timeout.connect(self._poll_playtime)
+        self._play_timer.start()
+        self._auto_sign_timer = QTimer(self)
+        self._auto_sign_timer.setInterval(60000)
+        self._auto_sign_timer.timeout.connect(self._auto_sign_tick)
+        self._auto_sign_timer.start()
+        self._auto_sign_running = False
+        QTimer.singleShot(2500, self._poll_playtime)
+        QTimer.singleShot(6000, self._auto_sign_tick)
 
     @staticmethod
     def _load_pixmap(path: str, w: int, h: int, expand: bool = False) -> QPixmap | None:
@@ -790,6 +811,10 @@ class MainWindow(QWidget):
         s = self._settings_rect()
         return _rect(s.x() - HEADER_BUTTON_GAP - 104, 30, 104, 36)
 
+    def _toolbox_rect(self) -> QRectF:
+        c = self._cleanup_rect()
+        return _rect(c.x() - HEADER_BUTTON_GAP - 96, 30, 96, 36)
+
     def _pill_rect(self) -> QRectF:
         return _rect(HEADER_RIGHT_EDGE - self._pill_width, 32, self._pill_width, 34)
 
@@ -948,6 +973,7 @@ class MainWindow(QWidget):
             ("_gacha_hover", 1.0 if self._hover_gacha else 0.0),
             ("_settings_hover", 1.0 if self._hover_settings else 0.0),
             ("_cleanup_hover", 1.0 if self._hover_cleanup else 0.0),
+            ("_toolbox_hover", 1.0 if self._hover_toolbox else 0.0),
             ("_launcher_hover", 1.0 if self._hover_launcher else 0.0),
             ("_pure_hover", 1.0 if self._hover_pure else 0.0),
             ("_account_refresh_hover", 1.0 if self._hover_account_refresh else 0.0),
@@ -1150,6 +1176,7 @@ class MainWindow(QWidget):
             stable = max(fm.horizontalAdvance(label), fm.horizontalAdvance("当前生效  ·  国际服")) + 39
             self._pill_width = stable
 
+        self._draw_toolbox_button(p)
         self._draw_cleanup_button(p)
         self._draw_settings_button(p)
         self._draw_gacha_button(p)
@@ -1214,6 +1241,24 @@ class MainWindow(QWidget):
         p.drawPath(star)
         _text(p, r.x() + 35, r.y() + 8.2, "抽卡档案", F_SMALL_BUTTON, _mix(CN_B, TEXT, hover * 0.85))
         _hover_fx(p, r, 18, CN_B, hover)
+
+    def _draw_toolbox_button(self, p: QPainter) -> None:
+        r = self._toolbox_rect()
+        hover = self._toolbox_hover
+        accent = SUCCESS
+        top = _mix((24, 31, 51), (34, 52, 50), 0.35 + hover * 0.45)
+        bottom = _mix((16, 23, 40), (24, 39, 40), 0.25 + hover * 0.4)
+        _fill_round(p, r, 18, _grad(r, top, bottom, 90))
+        _stroke_round(p, r, 18, _col(accent, int(86 + hover * 155)), 1.05 + hover * 0.8)
+        cx, cy = r.x() + 20, r.center().y() + 0.5
+        glyph = _col(_mix(accent, TEXT, hover * 0.4))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glyph)
+        for dx in (-5.2, 1.2):
+            for dy in (-5.2, 1.2):
+                p.drawRoundedRect(QRectF(cx + dx, cy + dy, 4.0, 4.0), 1.2, 1.2)
+        _text(p, r.x() + 34, r.y() + 8.2, "工具箱", F_SMALL_BUTTON, _mix(accent, TEXT, hover * 0.85))
+        _hover_fx(p, r, 18, accent, hover)
 
     def _draw_cleanup_button(self, p: QPainter) -> None:
         r = self._cleanup_rect()
@@ -1816,6 +1861,8 @@ class MainWindow(QWidget):
             return "settings"
         if self._cleanup_rect().contains(pt) and not self._busy:
             return "cleanup"
+        if self._toolbox_rect().contains(pt) and not self._busy:
+            return "toolbox"
         if HOME_REFRESH_RECT.contains(pt) and not self._account_busy:
             return "account_refresh"
         pres = self._build_presentation()
@@ -1846,6 +1893,7 @@ class MainWindow(QWidget):
         self._hover_gacha = not self._cards_hidden and self._gacha_rect().contains(pos) and not self._busy
         self._hover_settings = not self._cards_hidden and self._settings_rect().contains(pos) and not self._busy
         self._hover_cleanup = not self._cards_hidden and self._cleanup_rect().contains(pos) and not self._busy
+        self._hover_toolbox = not self._cards_hidden and self._toolbox_rect().contains(pos) and not self._busy
         self._hover_launcher = not self._cards_hidden and LAUNCHER_RECT.contains(pos) and not self._busy
         self._hover_account_refresh = HOME_REFRESH_RECT.contains(pos) and not self._account_busy
         self._hover_redeem = -1
@@ -1876,6 +1924,7 @@ class MainWindow(QWidget):
             (self._hover_tier >= 0, "点击切换该画质档位的直启参数"),
             (self._hover_gacha, "查看抽卡档案与统计"),
             (self._hover_cleanup, "清理资源缓存与冗余文件"),
+            (self._hover_toolbox, "打开工具箱（启动参数 / 下载设置 / 游玩统计 / 签到 / 角色数据 / 深塔海墟 / 活动资讯）"),
             (self._hover_settings, "打开软件设置"),
             (self._hover_account_refresh, "刷新官方启动器实时账号数据"),
             (self._hover_pure, "切换纯净模式（隐藏 / 显示服务器卡片）"),
@@ -1901,7 +1950,7 @@ class MainWindow(QWidget):
         self._hover_redeem = -1
         self._hover_tier = -1
         self._hover_button = self._hover_predownload = False
-        self._hover_gacha = self._hover_settings = self._hover_cleanup = False
+        self._hover_gacha = self._hover_settings = self._hover_cleanup = self._hover_toolbox = False
         self._hover_launcher = self._hover_pure = self._hover_account_refresh = False
         self._hover_close = self._hover_min = False
         self._press_button = self._press_predownload = False
@@ -1918,7 +1967,7 @@ class MainWindow(QWidget):
             self._press_button = True
         elif hit == "predownload":
             self._press_predownload = True
-        elif pos.y() < 104 and hit not in ("close", "min", "pure", "gacha", "settings", "cleanup", "pill"):
+        elif pos.y() < 104 and hit not in ("close", "min", "pure", "gacha", "settings", "cleanup", "toolbox", "pill"):
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
         event.accept()
 
@@ -1943,6 +1992,8 @@ class MainWindow(QWidget):
             self._open_settings()
         elif hit == "cleanup":
             self._on_cleanup()
+        elif hit == "toolbox":
+            self._on_toolbox()
         elif hit == "account_refresh":
             self._refresh_accounts(force=True)
             self._flash("正在刷新实时账号数据…")
@@ -2035,6 +2086,12 @@ class MainWindow(QWidget):
             return
         if self._tray is not None:
             self._tray.hide()
+        try:
+            tracker = getattr(self, "_playtime", None)
+            if tracker is not None:
+                tracker.update(False)
+        except Exception:
+            pass
         event.accept()
 
     # ------------------------------------------------------------------ 业务动作
@@ -2364,6 +2421,93 @@ class MainWindow(QWidget):
         align_to_parent(dialog)
         dialog.show()
         dialog.start()
+
+    def _on_toolbox(self) -> None:
+        try:
+            from .toolbox_dialog import ToolboxDialog
+        except ImportError as exc:
+            self._flash("工具箱模块加载失败：" + str(exc), error=True)
+            return
+        dialog = ToolboxDialog(self._manager, self)
+        align_to_parent(dialog)
+        dialog.exec()
+
+    def _poll_playtime(self) -> None:
+        tracker = getattr(self, "_playtime", None)
+        if tracker is None:
+            return
+        try:
+            running = bool(proc_util.find_running(proc_util.GAME_NAMES))
+            started, stopped = tracker.update(running)
+            settings = ToolboxSettings.load(self._manager.options.app_root)
+        except Exception:
+            return
+        tray = getattr(self, "_tray", None)
+        if tray is None or not (started or stopped):
+            return
+        try:
+            if started and settings.notify_game_start:
+                tray.showMessage("鸣潮", "游戏已启动，正在记录游玩时长", QSystemTrayIcon.MessageIcon.Information, 2500)
+            elif stopped and settings.notify_game_stop:
+                tray.showMessage("鸣潮", "游戏已退出，游玩时长已记录", QSystemTrayIcon.MessageIcon.Information, 2500)
+        except Exception:
+            pass
+
+    def _auto_sign_tick(self) -> None:
+        if getattr(self, "_auto_sign_running", False):
+            return
+        try:
+            import datetime as _dt
+
+            app_root = self._manager.options.app_root
+            settings = ToolboxSettings.load(app_root)
+            if not settings.auto_sign_enabled:
+                return
+            now = _dt.datetime.now()
+            today = now.date().isoformat()
+            if now.hour < int(settings.auto_sign_hour) or settings.last_auto_sign == today:
+                return
+            from ..toolbox import KuroStore, kuro_refresh_account, kuro_sign_account
+
+            store = KuroStore(app_root)
+            if not store.accounts:
+                return
+        except Exception:
+            return
+        self._auto_sign_running = True
+
+        def work():
+            results: list[str] = []
+            for account in list(store.accounts):
+                try:
+                    if not account.get("roles"):
+                        kuro_refresh_account(store, account)
+                    results.extend(kuro_sign_account(account))
+                except Exception as exc:  # noqa: BLE001
+                    results.append("{}：{}".format(account.get("label") or "账号", exc))
+            settings.last_auto_sign = today
+            settings.save(app_root)
+            return results
+
+        def done(results) -> None:
+            self._auto_sign_running = False
+            tray = getattr(self, "_tray", None)
+            if tray is not None:
+                ok = sum(1 for r in results if "签到成功" in r or "今日已签到" in r)
+                try:
+                    tray.showMessage(
+                        "库街区自动签到",
+                        "已处理 {} 条：成功/已签 {} 条".format(len(results), ok),
+                        QSystemTrayIcon.MessageIcon.Information,
+                        4000,
+                    )
+                except Exception:
+                    pass
+
+        def failed(_message: str) -> None:
+            self._auto_sign_running = False
+
+        self._run_bg(work, done, failed, show_error=False)
 
     def _on_gacha(self) -> None:
         try:

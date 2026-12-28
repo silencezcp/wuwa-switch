@@ -23,6 +23,7 @@ from .gameupdate import (
     resolve_client_dir,
 )
 from .region import Region
+from .toolbox import RateLimiter, ToolboxSettings
 
 MAX_FILE_WORKERS = 8
 
@@ -486,7 +487,7 @@ def mark_predownload_complete(client_dir: str, tier: str, target_version: str) -
 
 def _download_one(item: DownloadItem, slots: list[int], slot_map: dict[int, int],
                   next_slot: list[int], completed: list[int], result: DownloadResult,
-                  lock: threading.Lock, progress) -> None:
+                  lock: threading.Lock, progress, limiter: RateLimiter | None = None) -> None:
     with lock:
         tid = threading.get_ident()
         if tid not in slot_map:
@@ -553,6 +554,8 @@ def _download_one(item: DownloadItem, slots: list[int], slot_map: dict[int, int]
                         fh.write(chunk)
                         md5.update(chunk)
                         done += len(chunk)
+                        if limiter is not None:
+                            limiter.consume(len(chunk))
                         with lock:
                             slots[slot] = done
                             if progress:
@@ -607,7 +610,7 @@ def execute_plan(plan: ResourcePlan, progress=None) -> DownloadResult:
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(_download_one, item, slots, slot_map, next_slot,
-                               completed, result, lock, report)
+                               completed, result, lock, report, limiter)
                    for item in items]
         for fut in as_completed(futures):
             fut.result()
