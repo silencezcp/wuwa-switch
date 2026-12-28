@@ -137,7 +137,7 @@ def test_start_tier_download_completes_and_switches_tier(monkeypatch):
             seen["inspected"] = include_sizes
             return "fresh-status"
 
-    def fake_execute(_plan, progress):
+    def fake_execute(_plan, progress, *_args, **_kwargs):
         progress(512, 1024, 1, 2)
         seen["progress"] = True
         return DownloadResult(downloaded=2, bytes=1024)

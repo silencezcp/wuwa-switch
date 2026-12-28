@@ -1,4 +1,4 @@
-"""独立工具箱窗口：启动与提醒、下载设置、游玩统计、库街区签到、角色数据、深塔海墟、活动资讯。"""
+"""独立「工具箱」窗口：卡片式半透明面板，整合启动器增强、下载、游玩统计、国服账号/签到/角色/深塔/资讯。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import datetime as dt
 import time
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -14,13 +14,14 @@ from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QStackedWidget,
     QTableWidget,
@@ -30,55 +31,80 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import ManagerOptions
+from ..region import Region
 from ..toolbox import (
     KujiequClient,
-    KuroException,
     KuroStore,
     PlayTimeTracker,
     ToolboxSettings,
+    detect_upscalers,
     fetch_official_events,
     format_tower_report,
     kuro_refresh_account,
     kuro_sign_account,
+    save_tower_history,
 )
 
 _QSS = """
-QDialog#toolbox { background: #0c1220; }
-QLabel { color: #dce6f5; }
-QLabel#title { color: #f2f7ff; font-size: 18px; font-weight: bold; }
-QLabel#caption { color: #8fa3c2; font-size: 12px; }
-QLabel#sectionTitle { color: #cfe0f6; font-size: 14px; font-weight: bold; }
-QListWidget#nav { background: #111a2b; border: 1px solid #1f2f48; border-radius: 14px; outline: 0; padding: 8px 4px; color: #9db0cc; font-size: 14px; }
-QListWidget#nav::item { height: 44px; padding-left: 14px; border-radius: 10px; margin: 3px 4px; }
-QListWidget#nav::item:selected { background: #1f3a57; color: #f2f7ff; }
-QListWidget#nav::item:hover:!selected { background: #17263c; color: #d5e3f8; }
-QFrame#card { background: #131d30; border: 1px solid #22344f; border-radius: 14px; }
-QPushButton { background: #1d3c4e; color: #eaf3ff; border: 1px solid #2d5c70; border-radius: 8px; padding: 7px 16px; font-size: 13px; }
-QPushButton:hover { background: #27556d; }
-QPushButton:pressed { background: #183545; }
-QPushButton:disabled { color: #61738c; background: #162334; border-color: #21324a; }
-QPushButton#closeBtn { background: transparent; border: none; color: #9db0cc; font-size: 20px; padding: 2px 10px; }
-QPushButton#closeBtn:hover { color: #f2f7ff; background: #26364f; border-radius: 8px; }
+QDialog#toolbox { background: transparent; }
+QLabel { color: #dce6f5; background: transparent; }
+QLabel#title { color: #f4f8ff; font-size: 20px; font-weight: bold; }
+QLabel#caption { color: #93a8c7; font-size: 12px; }
+QLabel#sectionTitle { color: #dbe8fa; font-size: 14px; font-weight: bold; }
+QLabel#backBtn { color: #bfe6ff; font-size: 13px; }
+QFrame#glassPanel { background-color: rgba(15, 24, 42, 0.55); border: 1px solid rgba(130, 175, 240, 0.22); border-radius: 18px; }
+QFrame#card { background-color: rgba(18, 29, 50, 0.52); border: 1px solid rgba(122, 168, 230, 0.22); border-radius: 14px; }
+QFrame#featureCard { background-color: rgba(21, 34, 58, 0.50); border: 1px solid rgba(122, 172, 235, 0.24); border-radius: 16px; }
+QFrame#featureCard:hover { background-color: rgba(38, 62, 96, 0.66); border-color: rgba(120, 212, 238, 0.62); }
+QLabel#cardTitle { color: #f2f7ff; font-size: 16px; font-weight: bold; }
+QLabel#cardDesc { color: #9db2d0; font-size: 12px; }
+QLabel#cardStatus { color: #6fd8c6; font-size: 12px; }
+QLabel#cardTag { color: #a9def2; font-size: 11px; background-color: rgba(54, 108, 138, 0.42); border: 1px solid rgba(110, 190, 220, 0.35); border-radius: 10px; padding: 2px 9px; }
+QLabel#cardArrow { color: rgba(190, 218, 248, 0.7); font-size: 18px; }
+QPushButton { background-color: rgba(28, 62, 82, 0.72); color: #eaf3ff; border: 1px solid rgba(78, 150, 180, 0.7); border-radius: 8px; padding: 7px 16px; font-size: 13px; }
+QPushButton:hover { background-color: rgba(42, 94, 118, 0.85); }
+QPushButton:pressed { background-color: rgba(24, 54, 72, 0.9); }
+QPushButton:disabled { color: #64768f; background-color: rgba(22, 36, 54, 0.55); border-color: rgba(52, 74, 104, 0.6); }
+QPushButton#closeBtn { background-color: transparent; border: none; color: #9db0cc; font-size: 20px; padding: 2px 10px; }
+QPushButton#closeBtn:hover { color: #f2f7ff; background-color: rgba(50, 70, 100, 0.6); border-radius: 8px; }
+QPushButton#backBtn { background-color: transparent; border: none; color: #bfe6ff; padding: 4px 8px; }
+QPushButton#backBtn:hover { color: #ffffff; background-color: rgba(50, 80, 110, 0.45); border-radius: 8px; }
 QLineEdit, QPlainTextEdit, QTextBrowser, QTableWidget, QComboBox, QSpinBox, QDoubleSpinBox {
-    background: #0f1829; color: #e6eefb; border: 1px solid #263a58; border-radius: 8px; padding: 5px 8px;
+    background-color: rgba(9, 16, 29, 0.62); color: #e6eefb; border: 1px solid rgba(84, 124, 174, 0.55); border-radius: 8px; padding: 5px 8px;
     selection-background-color: #2c5a78; selection-color: #ffffff;
 }
-QComboBox QAbstractItemView { background: #0f1829; color: #e6eefb; selection-background-color: #23425c; border: 1px solid #263a58; }
-QHeaderView::section { background: #16243a; color: #9db0cc; border: none; padding: 6px; font-weight: bold; }
-QTableWidget { gridline-color: #1c2c45; }
-QTableWidget::item:selected { background: #23425c; }
+QComboBox QAbstractItemView { background-color: #101a2c; color: #e6eefb; selection-background-color: #23425c; border: 1px solid #2a4464; }
+QHeaderView::section { background-color: rgba(24, 40, 64, 0.72); color: #a7bad6; border: none; padding: 6px; font-weight: bold; }
+QTableWidget { gridline-color: rgba(50, 74, 108, 0.6); }
+QTableWidget::item:selected { background-color: rgba(44, 84, 118, 0.75); }
+QTableWidget::item { background: transparent; }
 QCheckBox { color: #dce6f5; spacing: 8px; }
-QScrollBar:vertical { background: #0f1829; width: 10px; border-radius: 5px; }
-QScrollBar::handle:vertical { background: #2b405e; border-radius: 5px; min-height: 30px; }
+QScrollArea { background: transparent; border: none; }
+QScrollBar:vertical { background: rgba(12, 20, 34, 0.5); width: 10px; border-radius: 5px; }
+QScrollBar::handle:vertical { background-color: rgba(70, 104, 148, 0.8); border-radius: 5px; min-height: 30px; }
+QScrollArea > QWidget > QWidget { background: transparent; }
 """
+
+CARD_DEFS = [
+    ("launch", "启动与提醒", "DX11 / 自定义启动参数 / 游戏启停托盘提醒 / 深塔赛季临期提醒", "国服"),
+    ("launcher", "启动器增强", "启动文件、启动后最小化与结束恢复、DLSS / XeSS 版本检测、预下载与资源校验快捷入口", "国服"),
+    ("download", "下载设置", "并发文件数、下载限速、当前下载任务暂停 / 继续", "下载"),
+    ("playtime", "游玩统计", "今日 / 近 7 天 / 累计时长、7×24 时段热力格、时段偏好与最近游玩记录", ""),
+    ("account", "国服实时账号", "官方启动器实时数据：结晶波片 / 结晶单质 / 活跃度 / 先约电台，带恢复倒计时", "国服"),
+    ("sign", "库街区签到", "添加库街区 token、鸣潮角色一键签到、每日 8:00 自动签到", "国服"),
+    ("roles", "角色数据", "库街区数据中心同步角色等级、星级、属性、武器、共鸣链与突破", "国服"),
+    ("tower", "深塔海墟", "逆境深塔 / 终焉矩阵 / 再生海域 / 全息战略 / 地图探索度与往期记录", "国服"),
+    ("news", "活动资讯", "库街区官方活动 / 资讯 / 公告，双击在浏览器打开", "国服"),
+]
 
 
 class _Task(QThread):
     ok = Signal(object)
     fail = Signal(str)
 
-    def __init__(self, fn, parent=None):
-        super().__init__(parent)
+    def __init__(self, fn):
+        super().__init__()
         self._fn = fn
 
     def run(self) -> None:
@@ -91,11 +117,60 @@ class _Task(QThread):
 _ACTIVE_TASKS: set["_Task"] = set()
 
 
+class FeatureCard(QFrame):
+    clicked = Signal()
+
+    def __init__(self, title: str, desc: str, tag: str = "", parent=None):
+        super().__init__(parent)
+        self.setObjectName("featureCard")
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(132)
+        self.setMinimumWidth(300)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 13, 16, 12)
+        layout.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        title_label = QLabel(title)
+        title_label.setObjectName("cardTitle")
+        top.addWidget(title_label)
+        top.addStretch(1)
+        if tag:
+            tag_label = QLabel(tag)
+            tag_label.setObjectName("cardTag")
+            top.addWidget(tag_label)
+        layout.addLayout(top)
+
+        desc_label = QLabel(desc)
+        desc_label.setObjectName("cardDesc")
+        desc_label.setWordWrap(True)
+        layout.addWidget(desc_label, 1)
+
+        bottom = QHBoxLayout()
+        self.status_label = QLabel("")
+        self.status_label.setObjectName("cardStatus")
+        bottom.addWidget(self.status_label, 1)
+        arrow = QLabel("›")
+        arrow.setObjectName("cardArrow")
+        bottom.addWidget(arrow)
+        layout.addLayout(bottom)
+
+    def set_status(self, text: str) -> None:
+        self.status_label.setText(text)
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 class _BarChart(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.items: list[tuple[str, int]] = []
-        self.setMinimumHeight(180)
+        self.setMinimumHeight(170)
 
     def set_data(self, items: list[tuple[str, int]]) -> None:
         self.items = list(items)
@@ -105,16 +180,16 @@ class _BarChart(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        p.fillRect(self.rect(), QColor("#0f1829"))
+        p.fillRect(self.rect(), QColor(10, 19, 34, 150))
         if not self.items:
             p.setPen(QColor("#8fa3c2"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无游玩记录")
             return
         top = 24.0
-        bottom = h - 34.0
+        bottom = h - 32.0
         left = 44.0
         right = w - 16.0
-        p.setPen(QPen(QColor("#24344f"), 1))
+        p.setPen(QPen(QColor(50, 74, 108, 180), 1))
         p.drawLine(int(left), int(bottom), int(right), int(bottom))
         maximum = max(v for _, v in self.items) or 1
         count = len(self.items)
@@ -133,7 +208,6 @@ class _BarChart(QWidget):
             p.drawText(QRectF(x - 12, bottom - bh - 20, bar_w + 24, 18), Qt.AlignmentFlag.AlignCenter, "{}m".format(mins))
             p.setPen(QColor("#8fa3c2"))
             p.drawText(QRectF(x - 12, bottom + 6, bar_w + 24, 20), Qt.AlignmentFlag.AlignCenter, label)
-        p.setPen(QColor("#8fa3c2"))
         p.end()
 
 
@@ -142,7 +216,7 @@ class _Heatmap(QWidget):
         super().__init__(parent)
         self.dates: list[str] = []
         self.heat: list[list[int]] = []
-        self.setMinimumHeight(200)
+        self.setMinimumHeight(190)
 
     def set_data(self, dates: list[str], heat: list[list[int]]) -> None:
         self.dates = list(dates)
@@ -151,16 +225,16 @@ class _Heatmap(QWidget):
 
     def paintEvent(self, _event):  # noqa: N802
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#0f1829"))
+        p.fillRect(self.rect(), QColor(10, 19, 34, 150))
         if not self.heat or len(self.heat) != 7:
             p.setPen(QColor("#8fa3c2"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无时段数据")
             return
         p.setFont(QFont("Microsoft YaHei UI", 8))
-        left = 76.0
+        left = 72.0
         top = 22.0
         cell_w = max(8.0, (self.width() - left - 12.0) / 24.0)
-        cell_h = max(10.0, (self.height() - top - 14.0) / 7.0)
+        cell_h = max(10.0, (self.height() - top - 12.0) / 7.0)
         maximum = max(max(row) for row in self.heat) or 1
         for hour in range(24):
             if hour % 3 == 0:
@@ -174,9 +248,9 @@ class _Heatmap(QWidget):
                 value = self.heat[row][hour]
                 ratio = value / maximum
                 if value <= 0:
-                    color = QColor("#18253a")
+                    color = QColor(24, 37, 58, 200)
                 else:
-                    alpha = int(60 + 195 * min(1.0, ratio))
+                    alpha = int(70 + 185 * min(1.0, ratio))
                     color = QColor(53, 183, 164, alpha)
                 p.fillRect(QRectF(left + hour * cell_w, top + row * cell_h, cell_w - 1.5, cell_h - 2.0), color)
         p.end()
@@ -189,7 +263,7 @@ class ToolboxDialog(QDialog):
         self.setWindowTitle("鸣潮 · 工具箱")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedSize(1200, 740)
+        self.setFixedSize(1200, 750)
         self.setStyleSheet(_QSS)
         self.setFont(QFont("Microsoft YaHei UI", 10))
         self._manager = manager
@@ -200,22 +274,30 @@ class ToolboxDialog(QDialog):
             self.app_root = default_app_root()
         self.settings = ToolboxSettings.load(self.app_root)
         self.store = KuroStore(self.app_root)
-        self._tasks: set[_Task] = set()
         self._drag_offset: QPoint | None = None
+        self._cards: dict[str, FeatureCard] = {}
+        self._pages: dict[str, QWidget] = {}
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 14, 20, 14)
-        outer.setSpacing(10)
+        outer.setContentsMargins(24, 18, 24, 18)
+        outer.setSpacing(12)
 
         header = QHBoxLayout()
+        header.setSpacing(10)
+        self.back_btn = QPushButton("← 返回卡片")
+        self.back_btn.setObjectName("backBtn")
+        self.back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_btn.clicked.connect(self._go_home)
+        self.back_btn.hide()
+        header.addWidget(self.back_btn)
         title_box = QVBoxLayout()
-        title_box.setSpacing(2)
-        title = QLabel("工具箱")
-        title.setObjectName("title")
-        caption = QLabel("启动与提醒 · 下载设置 · 游玩统计 · 库街区签到 · 角色数据 · 深塔海墟 · 活动资讯")
-        caption.setObjectName("caption")
-        title_box.addWidget(title)
-        title_box.addWidget(caption)
+        title_box.setSpacing(1)
+        self.header_title = QLabel("工具箱 · 国服")
+        self.header_title.setObjectName("title")
+        self.header_caption = QLabel("以国服为主：启动器增强 / 下载 / 游玩统计 / 库街区数据 · 所有数据仅保存在本机")
+        self.header_caption.setObjectName("caption")
+        title_box.addWidget(self.header_title)
+        title_box.addWidget(self.header_caption)
         header.addLayout(title_box)
         header.addStretch(1)
         close_btn = QPushButton("✕")
@@ -226,43 +308,140 @@ class ToolboxDialog(QDialog):
         header.addWidget(close_btn)
         outer.addLayout(header)
 
-        body = QHBoxLayout()
-        body.setSpacing(14)
-        self.nav = QListWidget()
-        self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(176)
-        self.nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.stack = QStackedWidget()
-        pages = [
-            ("启动与提醒", self._build_launch_page()),
-            ("下载设置", self._build_download_page()),
-            ("游玩统计", self._build_playtime_page()),
-            ("库街区签到", self._build_sign_page()),
-            ("角色数据", self._build_role_page()),
-            ("深塔海墟", self._build_tower_page()),
-            ("活动资讯", self._build_news_page()),
-        ]
-        for name, page in pages:
-            self.nav.addItem(name)
-            self.stack.addWidget(page)
-        self.nav.currentRowChanged.connect(self._on_nav_changed)
-        body.addWidget(self.nav)
-        body.addWidget(self.stack, 1)
-        outer.addLayout(body, 1)
+        self.body_stack = QStackedWidget()
+        self.body_stack.addWidget(self._build_home())
+        self.body_stack.addWidget(self._build_detail_view())
+        outer.addWidget(self.body_stack, 1)
+        self.body_stack.setCurrentIndex(0)
 
-        footer = QLabel("所有数据仅保存在本机应用目录；库街区接口需要用户自己的登录 token，不会上传到任何第三方服务器。")
-        footer.setObjectName("caption")
-        outer.addWidget(footer)
+    # ------------------------------------------------------------------ 外观
+    def paintEvent(self, _event):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        grad.setColorAt(0.0, QColor(18, 28, 50, 208))
+        grad.setColorAt(0.55, QColor(11, 18, 34, 214))
+        grad.setColorAt(1.0, QColor(8, 13, 26, 224))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(grad)
+        p.drawRoundedRect(rect, 22, 22)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(130, 176, 240, 76), 1.1))
+        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 22, 22)
+        p.end()
 
-        self.nav.setCurrentRow(0)
+    # ------------------------------------------------------------------ 卡片首页
+    def _build_home(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        container = QWidget()
+        container.setStyleSheet("background: transparent;")
+        grid = QGridLayout(container)
+        grid.setContentsMargins(4, 4, 4, 8)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(14)
+        columns = 3
+        for index, (key, title, desc, tag) in enumerate(CARD_DEFS):
+            card = FeatureCard(title, desc, tag)
+            card.clicked.connect(lambda k=key: self._open_card(k))
+            self._cards[key] = card
+            grid.addWidget(card, index // columns, index % columns)
+        for col in range(columns):
+            grid.setColumnStretch(col, 1)
+        scroll.setWidget(container)
+        self._refresh_dashboard_status()
+        return scroll
+
+    def _refresh_dashboard_status(self) -> None:
+        try:
+            self.settings = ToolboxSettings.load(self.app_root)
+        except Exception:
+            pass
+        launch_parts = ["DX11 开" if self.settings.use_dx11 else "默认渲染"]
+        launch_parts.append("提醒 开" if (self.settings.notify_game_start or self.settings.notify_game_stop) else "提醒 关")
+        self._cards["launch"].set_status(" · ".join(launch_parts))
+
+        exe = self.settings.custom_launch_exe
+        self._cards["launcher"].set_status("自定义启动文件：" + exe if exe else "默认 Client-Win64-Shipping.exe")
+
+        limit = "不限速" if self.settings.download_limit_mbps <= 0 else "{:.1f} MB/s".format(self.settings.download_limit_mbps)
+        self._cards["download"].set_status("并发 {} · 限速 {}".format(self.settings.download_workers, limit))
+
+        try:
+            stats = PlayTimeTracker(self.app_root).stats()
+            self._cards["playtime"].set_status("今日 {} · 累计 {}".format(self._fmt_duration(stats.today_seconds), self._fmt_duration(stats.total_seconds)))
+        except Exception:
+            self._cards["playtime"].set_status("点击查看游玩统计")
+
+        try:
+            from ..account import load_cached_snapshot
+
+            snap = load_cached_snapshot(Region.CHINA)
+            if snap is not None and snap.data.name:
+                self._cards["account"].set_status("{} · 结晶波片 {}/{}".format(snap.data.name, snap.data.energy, snap.data.max_energy))
+            else:
+                self._cards["account"].set_status("点击查看国服实时数据")
+        except Exception:
+            self._cards["account"].set_status("点击查看国服实时数据")
+
+        count = len(self.store.accounts)
+        self._cards["sign"].set_status("已添加 {} 个账号 · 自动签到{}".format(count, "开" if self.settings.auto_sign_enabled else "关"))
+        self._cards["roles"].set_status("点击同步角色数据" if count else "需要先添加库街区 token")
+        self._cards["tower"].set_status("点击获取深塔 / 海墟数据")
+        self._cards["news"].set_status("官方接口 · 免登录")
+
+    def _build_detail_view(self) -> QWidget:
+        view = QWidget()
+        layout = QVBoxLayout(view)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        self.detail_stack = QStackedWidget()
+        layout.addWidget(self.detail_stack, 1)
+        builders = {
+            "launch": self._build_launch_page,
+            "launcher": self._build_launcher_page,
+            "download": self._build_download_page,
+            "playtime": self._build_playtime_page,
+            "account": self._build_account_page,
+            "sign": self._build_sign_page,
+            "roles": self._build_role_page,
+            "tower": self._build_tower_page,
+            "news": self._build_news_page,
+        }
+        for key, _title, _desc, _tag in CARD_DEFS:
+            page = builders[key]()
+            self._pages[key] = page
+            self.detail_stack.addWidget(page)
+        return view
+
+    def _open_card(self, key: str) -> None:
+        page = self._pages.get(key)
+        if page is None:
+            return
+        title = next((t for k, t, _d, _tag in CARD_DEFS if k == key), key)
+        self.detail_stack.setCurrentWidget(page)
+        self.body_stack.setCurrentIndex(1)
+        self.back_btn.show()
+        self.header_title.setText("工具箱 · " + title)
+        if hasattr(page, "on_show"):
+            page.on_show()
+
+    def _go_home(self) -> None:
+        self.body_stack.setCurrentIndex(0)
+        self.back_btn.hide()
+        self.header_title.setText("工具箱 · 国服")
+        self._refresh_dashboard_status()
 
     # ------------------------------------------------------------------ 通用
     def _card(self) -> tuple[QFrame, QVBoxLayout]:
         frame = QFrame()
         frame.setObjectName("card")
         layout = QVBoxLayout(frame)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(18, 15, 18, 15)
+        layout.setSpacing(9)
         return frame, layout
 
     @staticmethod
@@ -302,22 +481,17 @@ class ToolboxDialog(QDialog):
         task.finished.connect(task.deleteLater)
         task.start()
 
-    def _on_nav_changed(self, index: int) -> None:
-        if index < 0:
-            return
-        self.stack.setCurrentIndex(index)
-        page = self.stack.currentWidget()
-        if hasattr(page, "on_show"):
-            page.on_show()
-
     def keyPressEvent(self, event):  # noqa: N802
         if event.key() == Qt.Key.Key_Escape:
-            self.reject()
+            if self.body_stack.currentIndex() == 1:
+                self._go_home()
+            else:
+                self.reject()
             return
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event):  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < 64:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < 66:
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
         super().mousePressEvent(event)
 
@@ -329,6 +503,23 @@ class ToolboxDialog(QDialog):
     def mouseReleaseEvent(self, event):  # noqa: N802
         self._drag_offset = None
         super().mouseReleaseEvent(event)
+
+    def _parent_method(self, name: str):
+        parent = self.parent()
+        if parent is None:
+            return None
+        method = getattr(parent, name, None)
+        return method if callable(method) else None
+
+    def _china_game_dir(self) -> str:
+        try:
+            from .. import gameupdate
+
+            options = self._manager.options if self._manager is not None else ManagerOptions.defaults()
+            status = getattr(self.parent(), "_status", None) if self.parent() is not None else None
+            return gameupdate.resolve_client_dir(options, Region.CHINA, status)
+        except Exception:
+            return ""
 
     # ------------------------------------------------------------------ 启动与提醒
     def _build_launch_page(self) -> QWidget:
@@ -342,7 +533,7 @@ class ToolboxDialog(QDialog):
         self.dx11_box = QCheckBox("以 DX11 方式启动游戏（追加 -dx11）")
         self.dx11_box.setChecked(self.settings.use_dx11)
         box.addWidget(self.dx11_box)
-        box.addWidget(self._caption("画质档位仍由主界面的启动档位设置决定（-krqlv=uhd/hd/sd），自定义参数里的 -krqlv 会被自动移除，避免冲突。"))
+        box.addWidget(self._caption("画质档位仍由主界面的启动档位设置决定（-krqlv=uhd/hd/sd），自定义参数里的 -krqlv 会被自动移除。"))
         self.extra_edit = QLineEdit(self.settings.extra_launch_args)
         self.extra_edit.setPlaceholderText("自定义附加参数，例如 -console -fullscreen（可留空）")
         box.addWidget(self.extra_edit)
@@ -375,7 +566,16 @@ class ToolboxDialog(QDialog):
         box2.addLayout(row2)
         layout.addWidget(card2)
         layout.addStretch(1)
+        page.on_show = self._reload_launch_page
         return page
+
+    def _reload_launch_page(self) -> None:
+        self.settings = ToolboxSettings.load(self.app_root)
+        self.dx11_box.setChecked(self.settings.use_dx11)
+        self.extra_edit.setText(self.settings.extra_launch_args)
+        self.notify_start.setChecked(self.settings.notify_game_start)
+        self.notify_stop.setChecked(self.settings.notify_game_stop)
+        self.notify_season.setChecked(self.settings.notify_season)
 
     def _save_launch(self) -> None:
         self.settings.use_dx11 = self.dx11_box.isChecked()
@@ -390,19 +590,155 @@ class ToolboxDialog(QDialog):
         self.settings.save(self.app_root)
         self.notify_status.setText("已保存")
 
+    # ------------------------------------------------------------------ 启动器增强
+    def _build_launcher_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        card, box = self._card()
+        box.addWidget(self._section("启动行为"))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("启动游戏后主界面"))
+        self.minimize_combo = QComboBox()
+        self.minimize_combo.addItem("不处理", "none")
+        self.minimize_combo.addItem("最小化到任务栏", "taskbar")
+        self.minimize_combo.addItem("最小化到系统托盘", "tray")
+        row.addWidget(self.minimize_combo)
+        self.restore_box = QCheckBox("游戏退出后恢复显示主界面")
+        row.addWidget(self.restore_box)
+        row.addStretch(1)
+        box.addLayout(row)
+        row_exe = QHBoxLayout()
+        row_exe.addWidget(QLabel("自定义启动文件"))
+        self.custom_exe_edit = QLineEdit()
+        self.custom_exe_edit.setPlaceholderText("留空使用默认 Client-Win64-Shipping.exe；可填相对 Client/Binaries/Win64 的文件名或绝对路径")
+        row_exe.addWidget(self.custom_exe_edit, 1)
+        box.addLayout(row_exe)
+        row_save = QHBoxLayout()
+        save_btn = QPushButton("保存启动器设置")
+        save_btn.clicked.connect(self._save_launcher_settings)
+        row_save.addWidget(save_btn)
+        self.launcher_status = self._caption("")
+        row_save.addWidget(self.launcher_status, 1)
+        box.addLayout(row_save)
+        layout.addWidget(card)
+
+        card2, box2 = self._card()
+        box2.addWidget(self._section("DLSS / XeSS 组件检测"))
+        row_detect = QHBoxLayout()
+        self.detect_btn = QPushButton("检测加速组件")
+        self.detect_btn.clicked.connect(self._detect_upscalers)
+        row_detect.addWidget(self.detect_btn)
+        open_dir_btn = QPushButton("打开国服游戏目录")
+        open_dir_btn.clicked.connect(self._open_game_dir)
+        row_detect.addWidget(open_dir_btn)
+        self.upscaler_status = self._caption("扫描国服客户端目录中的 DLSS / XeSS 运行库及版本。")
+        row_detect.addWidget(self.upscaler_status, 1)
+        box2.addLayout(row_detect)
+        self.upscaler_table = QTableWidget(0, 4)
+        self.upscaler_table.setHorizontalHeaderLabels(["组件", "文件", "版本", "路径"])
+        self.upscaler_table.verticalHeader().setVisible(False)
+        self.upscaler_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.upscaler_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.upscaler_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.upscaler_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.upscaler_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.upscaler_table.setMinimumHeight(130)
+        box2.addWidget(self.upscaler_table)
+        layout.addWidget(card2)
+
+        card3, box3 = self._card()
+        box3.addWidget(self._section("与现有下载 / 预下载 / 校验联动"))
+        row_link = QHBoxLayout()
+        for text, method, note in (
+            ("打开预下载", "_on_predownload", "使用现有预下载窗口（支持暂停 / 继续）"),
+            ("资源清理", "_on_cleanup", "打开现有资源清理窗口"),
+            ("校验国服档位", "_start_integrity_check", "触发主界面国服资源档位校验"),
+        ):
+            btn = QPushButton(text)
+            btn.clicked.connect(lambda _checked=False, m=method, n=note: self._invoke_parent(m, n))
+            row_link.addWidget(btn)
+        row_link.addStretch(1)
+        box3.addLayout(row_link)
+        self.link_status = self._caption("预下载与档位下载均已接入并发 / 限速设置，并支持暂停 / 继续；修复下载保留已下载 .temp，可断点续传。")
+        box3.addWidget(self.link_status)
+        layout.addWidget(card3)
+        layout.addStretch(1)
+        page.on_show = self._reload_launcher_page
+        return page
+
+    def _reload_launcher_page(self) -> None:
+        self.settings = ToolboxSettings.load(self.app_root)
+        idx = self.minimize_combo.findData(self.settings.minimize_after_launch)
+        self.minimize_combo.setCurrentIndex(max(0, idx))
+        self.restore_box.setChecked(self.settings.restore_on_game_exit)
+        self.custom_exe_edit.setText(self.settings.custom_launch_exe)
+
+    def _save_launcher_settings(self) -> None:
+        self.settings.minimize_after_launch = self.minimize_combo.currentData() or "none"
+        self.settings.restore_on_game_exit = self.restore_box.isChecked()
+        self.settings.custom_launch_exe = self.custom_exe_edit.text().strip()
+        self.settings.save(self.app_root)
+        self.launcher_status.setText("已保存，下次启动游戏生效")
+
+    def _invoke_parent(self, method_name: str, note: str) -> None:
+        method = self._parent_method(method_name)
+        if method is None:
+            self.link_status.setText("请在主界面中打开工具箱后使用该快捷入口")
+            return
+        try:
+            method()
+            self.link_status.setText(note)
+        except Exception as exc:  # noqa: BLE001
+            self.link_status.setText("操作失败：" + str(exc))
+
+    def _open_game_dir(self) -> None:
+        game_dir = self._china_game_dir()
+        if not game_dir:
+            self.launcher_status.setText("未找到国服客户端目录，请先在主界面「设置」中配置路径")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(game_dir))
+
+    def _detect_upscalers(self) -> None:
+        game_dir = self._china_game_dir()
+        if not game_dir:
+            self.upscaler_status.setText("未找到国服客户端目录")
+            return
+
+        def work():
+            return detect_upscalers(game_dir)
+
+        def done(rows):
+            self.upscaler_table.setRowCount(len(rows))
+            for r, item in enumerate(rows):
+                for c, value in enumerate((item["name"], item["file"], item["version"], item["path"])):
+                    self.upscaler_table.setItem(r, c, QTableWidgetItem(str(value)))
+            if rows:
+                names = " / ".join(item["name"] for item in rows)
+                self.upscaler_status.setText("检测到 {} 个组件：{}".format(len(rows), names))
+            else:
+                self.upscaler_status.setText("未检测到 DLSS / XeSS 运行库（游戏可能未启用或位于其它目录）")
+
+        def fail(message):
+            self.upscaler_status.setText("检测失败：" + message)
+
+        self._run_task(work, done, fail, (self.detect_btn,))
+
     # ------------------------------------------------------------------ 下载设置
     def _build_download_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
         card, box = self._card()
         box.addWidget(self._section("资源下载设置"))
-        box.addWidget(self._caption("对档位补全下载与预下载同时生效（需重新开始一次下载任务）。"))
+        box.addWidget(self._caption("对档位补全下载与预下载同时生效（修改后新开始的任务使用新设置）。"))
         row = QHBoxLayout()
         row.addWidget(QLabel("并发文件数"))
         self.workers_spin = QSpinBox()
         self.workers_spin.setRange(1, 8)
-        self.workers_spin.setValue(self.settings.download_workers)
         row.addWidget(self.workers_spin)
         row.addSpacing(24)
         row.addWidget(QLabel("下载限速"))
@@ -412,7 +748,6 @@ class ToolboxDialog(QDialog):
         self.limit_spin.setSingleStep(0.5)
         self.limit_spin.setSuffix(" MB/s")
         self.limit_spin.setSpecialValueText("不限速")
-        self.limit_spin.setValue(self.settings.download_limit_mbps)
         row.addWidget(self.limit_spin)
         row.addStretch(1)
         box.addLayout(row)
@@ -424,8 +759,47 @@ class ToolboxDialog(QDialog):
         row2.addWidget(self.dl_status, 1)
         box.addLayout(row2)
         layout.addWidget(card)
+
+        card2, box2 = self._card()
+        box2.addWidget(self._section("当前下载任务"))
+        row3 = QHBoxLayout()
+        self.dl_task_status = self._caption("")
+        row3.addWidget(self.dl_task_status, 1)
+        self.dl_pause_btn = QPushButton("暂停下载")
+        self.dl_pause_btn.clicked.connect(self._toggle_download_task)
+        row3.addWidget(self.dl_pause_btn)
+        box2.addLayout(row3)
+        box2.addWidget(self._caption("预下载窗口内有独立的「暂停下载 / 继续下载」按钮；档位下载（主界面点击未安装档位）可在此暂停 / 继续。暂停时下载线程停住，不计速、不占网速。"))
+        layout.addWidget(card2)
         layout.addStretch(1)
+        page.on_show = self._reload_download_page
         return page
+
+    def _reload_download_page(self) -> None:
+        self.settings = ToolboxSettings.load(self.app_root)
+        self.workers_spin.setValue(self.settings.download_workers)
+        self.limit_spin.setValue(self.settings.download_limit_mbps)
+        self._refresh_download_task()
+
+    def _refresh_download_task(self) -> None:
+        parent = self.parent()
+        control = getattr(parent, "_tier_dl_control", None) if parent is not None else None
+        active = bool(getattr(parent, "_tier_dl_active", False)) and control is not None
+        if active:
+            self.dl_task_status.setText("档位下载进行中：" + ("已暂停" if control.paused else "下载中"))
+            self.dl_pause_btn.setEnabled(True)
+            self.dl_pause_btn.setText("继续下载" if control.paused else "暂停下载")
+        else:
+            self.dl_task_status.setText("当前没有正在进行的档位下载任务")
+            self.dl_pause_btn.setEnabled(False)
+            self.dl_pause_btn.setText("暂停下载")
+
+    def _toggle_download_task(self) -> None:
+        parent = self.parent()
+        control = getattr(parent, "_tier_dl_control", None) if parent is not None else None
+        if control is not None:
+            control.toggle()
+        self._refresh_download_task()
 
     def _save_download(self) -> None:
         self.settings.download_workers = self.workers_spin.value()
@@ -442,7 +816,6 @@ class ToolboxDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-
         card, box = self._card()
         top = QHBoxLayout()
         box.addWidget(self._section("游玩统计"))
@@ -453,12 +826,17 @@ class ToolboxDialog(QDialog):
         refresh.clicked.connect(self._refresh_playtime)
         top.addWidget(refresh)
         box.addLayout(top)
+        self.pt_insights = self._caption("")
+        box.addWidget(self.pt_insights)
         box.addWidget(QLabel("最近 7 天每日游玩时长（分钟）"))
         self.bar_chart = _BarChart()
         box.addWidget(self.bar_chart)
         box.addWidget(QLabel("最近 7 天 × 24 小时时段热力图（颜色越亮游玩越久）"))
         self.heatmap = _Heatmap()
         box.addWidget(self.heatmap)
+        box.addWidget(self._section("最近游玩记录"))
+        self.pt_recent = self._caption("")
+        box.addWidget(self.pt_recent)
         layout.addWidget(card, 1)
         page.on_show = self._refresh_playtime
         return page
@@ -472,14 +850,33 @@ class ToolboxDialog(QDialog):
             return
         week = sum(stats.last7_seconds)
         self.pt_summary.setText(
-            "今日 {} · 最近 7 天 {} · 累计 {}".format(self._fmt_duration(stats.today_seconds), self._fmt_duration(week), self._fmt_duration(stats.total_seconds))
+            "今日 {} · 最近 7 天 {} · 累计 {}".format(
+                self._fmt_duration(stats.today_seconds), self._fmt_duration(week), self._fmt_duration(stats.total_seconds))
+        )
+        week_days = sum(1 for v in stats.last7_seconds if v > 0)
+        avg = week / week_days if week_days else 0
+        peak = "{}:00 - {}:00".format(stats.peak_hour, stats.peak_hour + 1) if stats.peak_hour >= 0 else "暂无"
+        self.pt_insights.setText(
+            "时段偏好 {} · 最长单次 {} · 近 7 天有记录 {} 天 · 有记录日均 {} · 累计活跃 {} 天".format(
+                peak, self._fmt_duration(stats.longest_seconds), week_days, self._fmt_duration(avg), stats.active_days)
         )
         labels = [d[5:] for d in stats.dates]
         self.bar_chart.set_data(list(zip(labels, stats.last7_seconds)))
         self.heatmap.set_data(stats.dates, stats.heat_seconds)
+        if stats.recent:
+            rows = []
+            for start, end, seconds in stats.recent[:6]:
+                start_dt = dt.datetime.fromtimestamp(start)
+                end_dt = dt.datetime.fromtimestamp(end)
+                rows.append("{}  {}-{}  {}".format(
+                    start_dt.strftime("%m-%d %H:%M"), start_dt.strftime("%H:%M"),
+                    end_dt.strftime("%H:%M"), self._fmt_duration(seconds)))
+            self.pt_recent.setText("\n".join(rows))
+        else:
+            self.pt_recent.setText("暂无游玩记录（启动游戏后自动记录）")
 
     @staticmethod
-    def _fmt_duration(seconds: int) -> str:
+    def _fmt_duration(seconds: float) -> str:
         seconds = int(seconds or 0)
         hours, rem = divmod(seconds, 3600)
         minutes = rem // 60
@@ -487,15 +884,121 @@ class ToolboxDialog(QDialog):
             return "{} 小时 {} 分钟".format(hours, minutes)
         return "{} 分钟".format(minutes if minutes or seconds <= 0 else 1)
 
+    # ------------------------------------------------------------------ 国服实时账号
+    def _build_account_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        card, box = self._card()
+        box.addWidget(self._section("国服实时账号数据"))
+        self.acc_summary = self._caption("")
+        box.addWidget(self.acc_summary)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        self._acc_tiles: dict[str, tuple[QLabel, QLabel]] = {}
+        for idx, key in enumerate(("energy", "store", "liveness", "battlepass")):
+            tile = QFrame()
+            tile.setObjectName("glassPanel")
+            tile_layout = QVBoxLayout(tile)
+            tile_layout.setContentsMargins(12, 10, 12, 10)
+            title = QLabel("")
+            title.setObjectName("caption")
+            value = QLabel("--")
+            value.setStyleSheet("font-size: 17px; font-weight: bold; color: #eaf6ff;")
+            sub = QLabel("")
+            sub.setObjectName("caption")
+            tile_layout.addWidget(title)
+            tile_layout.addWidget(value)
+            tile_layout.addWidget(sub)
+            grid.addWidget(tile, idx // 2, idx % 2)
+            self._acc_tiles[key] = (title, value)
+            self._acc_subs = getattr(self, "_acc_subs", {})
+            self._acc_subs[key] = sub
+        box.addLayout(grid)
+        row = QHBoxLayout()
+        self.acc_refresh_btn = QPushButton("刷新国服实时数据")
+        self.acc_refresh_btn.clicked.connect(self._refresh_account_live)
+        row.addWidget(self.acc_refresh_btn)
+        box.addLayout(row)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        page.on_show = self._show_cached_account
+        return page
+
+    def _show_cached_account(self) -> None:
+        try:
+            from ..account import load_cached_snapshot
+
+            snap = load_cached_snapshot(Region.CHINA)
+        except Exception:
+            snap = None
+        if snap is None:
+            self.acc_summary.setText("暂无国服账号缓存：请先运行官方启动器并登录国服账号，然后点击「刷新国服实时数据」。")
+            for key, (title, value) in self._acc_tiles.items():
+                value.setText("--")
+                self._acc_subs[key].setText("")
+            return
+        self._render_account(snap.data, snap.is_live, snap.refreshed_at)
+
+    def _render_account(self, d, is_live: bool, refreshed: str = "") -> None:
+        now_ms = int(time.time() * 1000)
+        self.acc_summary.setText(
+            "{} · UID {} · 等级 {} · 世界等级 {}{}".format(
+                d.name or "未命名", d.player_id, d.level, d.world_level,
+                " · 实时" if is_live else " · 缓存")
+        )
+        self._acc_tiles["energy"][0].setText("结晶波片")
+        predicted = d.predicted_energy(now_ms)
+        self._acc_tiles["energy"][1].setText("{}/{}".format(predicted, d.max_energy))
+        if predicted >= d.max_energy:
+            recover = "已回满"
+        elif d.energy_recover_time <= now_ms:
+            recover = "即将回满"
+        else:
+            remain = int((d.energy_recover_time - now_ms) / 1000)
+            recover = "回满还需 {} 小时 {} 分".format(remain // 3600, remain % 3600 // 60)
+        self._acc_subs["energy"].setText(recover)
+
+        self._acc_tiles["store"][0].setText("结晶单质")
+        self._acc_tiles["store"][1].setText("{}/{}".format(d.store_energy, d.max_store_energy))
+        self._acc_subs["store"].setText("超相转化存储")
+
+        self._acc_tiles["liveness"][0].setText("每日活跃度")
+        self._acc_tiles["liveness"][1].setText("{}/{}".format(d.liveness, d.liveness_max))
+        self._acc_subs["liveness"].setText("今日活跃进度")
+
+        bp = d.battle_pass
+        self._acc_tiles["battlepass"][0].setText("先约电台")
+        self._acc_tiles["battlepass"][1].setText("{} 级".format(bp.level))
+        self._acc_subs["battlepass"].setText("本周经验 {}/{} · 经验 {}/{}".format(bp.week_exp, bp.week_max_exp, bp.exp, bp.exp_limit))
+
+    def _refresh_account_live(self) -> None:
+        def work():
+            from ..account import snapshot_for
+
+            return snapshot_for(Region.CHINA, allow_live=True)
+
+        def done(snap):
+            if snap is None:
+                self.acc_summary.setText("未读取到国服账号，请确认官方启动器已登录国服账号。")
+                return
+            self._render_account(snap.data, snap.is_live, snap.refreshed_at)
+
+        def fail(message):
+            self.acc_summary.setText("刷新失败：" + message)
+
+        self._run_task(work, done, fail, (self.acc_refresh_btn,))
+
     # ------------------------------------------------------------------ 库街区签到
     def _build_sign_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-
         card, box = self._card()
-        box.addWidget(self._section("库街区账号（token 仅保存在本机）"))
+        box.addWidget(self._section("库街区账号（国服 · token 仅保存在本机）"))
         box.addWidget(self._caption("在库街区 App / 网页登录后复制请求头里的 token 粘贴到下方即可；无需密码，也不会保存账号密码。"))
         row = QHBoxLayout()
         self.token_edit = QLineEdit()
@@ -519,7 +1022,7 @@ class ToolboxDialog(QDialog):
         self.accounts_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.accounts_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.accounts_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.accounts_table.setMinimumHeight(130)
+        self.accounts_table.setMinimumHeight(120)
         box.addWidget(self.accounts_table)
 
         row2 = QHBoxLayout()
@@ -557,6 +1060,7 @@ class ToolboxDialog(QDialog):
         return page
 
     def _reload_accounts_table(self) -> None:
+        self.store = KuroStore(self.app_root)
         accounts = self.store.accounts
         self.accounts_table.setRowCount(len(accounts))
         for row, account in enumerate(accounts):
@@ -583,8 +1087,9 @@ class ToolboxDialog(QDialog):
         if not token:
             self.sign_status.setText("请先粘贴库街区 token")
             return
-        from ..toolbox import KuroStore as _KS, kuro_fetch_roles
         import uuid as _uuid
+
+        from ..toolbox import KuroStore as _KS, kuro_fetch_roles
 
         probe = {"id": _KS.token_id(token), "token": token, "deviceId": _uuid.uuid4().hex, "label": label}
         existing = self.store.find(probe["id"])
@@ -592,8 +1097,7 @@ class ToolboxDialog(QDialog):
             probe["deviceId"] = existing["deviceId"]
 
         def work():
-            roles = kuro_fetch_roles(probe)
-            return roles
+            return kuro_fetch_roles(probe)
 
         def done(roles):
             account = self.store.add(token, label)
@@ -666,7 +1170,7 @@ class ToolboxDialog(QDialog):
         def done(lines):
             self.sign_log.appendPlainText("\n".join(lines))
             ok = sum(1 for line in lines if "签到成功" in line or "今日已签到" in line)
-            self.sign_status.setText("签到完成：{} 条成功/已签".format(ok))
+            self.sign_status.setText("签到完成：{} 条成功 / 已签".format(ok))
             self._reload_accounts_table()
 
         def fail(message):
@@ -679,8 +1183,9 @@ class ToolboxDialog(QDialog):
         self.settings.save(self.app_root)
         self.sign_status.setText("已开启每日 8:00 自动签到" if checked else "已关闭自动签到")
 
-    # ------------------------------------------------------------------ 账号/角色选择器复用
+    # ------------------------------------------------------------------ 账号/角色选择器
     def _fill_account_roles(self, account_combo: QComboBox, role_combo: QComboBox, keep: bool = False) -> None:
+        self.store = KuroStore(self.app_root)
         current_id = account_combo.currentData() if keep else None
         account_combo.blockSignals(True)
         account_combo.clear()
@@ -716,12 +1221,13 @@ class ToolboxDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         card, box = self._card()
-        box.addWidget(self._section("角色养成数据（库街区数据中心）"))
+        box.addWidget(self._section("角色养成数据（库街区数据中心 · 国服）"))
         row = QHBoxLayout()
         row.addWidget(QLabel("账号"))
         self.role_account_combo = QComboBox()
         self.role_account_combo.setMinimumWidth(180)
-        self.role_account_combo.currentIndexChanged.connect(lambda _i: self._sync_role_combo(self.role_account_combo, self.role_role_combo))
+        self.role_account_combo.currentIndexChanged.connect(
+            lambda _i: self._sync_role_combo(self.role_account_combo, self.role_role_combo))
         row.addWidget(self.role_account_combo)
         row.addWidget(QLabel("角色"))
         self.role_role_combo = QComboBox()
@@ -761,8 +1267,7 @@ class ToolboxDialog(QDialog):
         def work():
             client = KujiequClient(account, role)
             client.request_access()
-            rows = client.role_list()
-            return rows
+            return client.role_list()
 
         def done(rows):
             self.role_table.setRowCount(len(rows))
@@ -796,12 +1301,13 @@ class ToolboxDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         card, box = self._card()
-        box.addWidget(self._section("深塔 / 终焉矩阵 / 再生海域 / 全息战略 / 地图探索度"))
+        box.addWidget(self._section("深塔 / 终焉矩阵 / 再生海域 / 全息战略 / 地图探索度（国服）"))
         row = QHBoxLayout()
         row.addWidget(QLabel("账号"))
         self.tower_account_combo = QComboBox()
         self.tower_account_combo.setMinimumWidth(180)
-        self.tower_account_combo.currentIndexChanged.connect(lambda _i: self._sync_role_combo(self.tower_account_combo, self.tower_role_combo))
+        self.tower_account_combo.currentIndexChanged.connect(
+            lambda _i: self._sync_role_combo(self.tower_account_combo, self.tower_role_combo))
         row.addWidget(self.tower_account_combo)
         row.addWidget(QLabel("角色"))
         self.tower_role_combo = QComboBox()
@@ -812,7 +1318,7 @@ class ToolboxDialog(QDialog):
         row.addWidget(self.tower_btn)
         row.addStretch(1)
         box.addLayout(row)
-        self.tower_status = self._caption("数据来自库街区数据中心，接口调用间隔约 0.5 秒以降低风控概率。")
+        self.tower_status = self._caption("数据来自库街区数据中心，接口调用间隔约 0.4 秒以降低风控概率；每次获取会自动合并往期记录。")
         box.addWidget(self.tower_status)
         layout.addWidget(card)
 
@@ -826,6 +1332,25 @@ class ToolboxDialog(QDialog):
 
     def _refresh_tower_page(self) -> None:
         self._fill_account_roles(self.tower_account_combo, self.tower_role_combo, keep=True)
+        if not self.tower_text.toPlainText().strip():
+            from ..toolbox import load_tower_history
+
+            history = load_tower_history(self.app_root)
+            if history:
+                self.tower_text.setPlainText(self._format_history(history))
+
+    def _format_history(self, history: list[dict]) -> str:
+        if not history:
+            return ""
+        lines = ["【往期记录（本机保存）】"]
+        for item in sorted(history, key=lambda x: float(x.get("endAt") or 0), reverse=True)[:8]:
+            try:
+                end_text = dt.datetime.fromtimestamp(float(item.get("endAt") or 0)).strftime("%Y-%m-%d")
+            except (TypeError, ValueError, OSError):
+                end_text = "--"
+            lines.append("  {}  截止 {}  {}  （{}）".format(
+                item.get("mode") or "玩法", end_text, item.get("summary") or "", item.get("updated") or ""))
+        return "\n".join(lines)
 
     def _fetch_tower(self) -> None:
         account, role = self._selected_role(self.tower_account_combo, self.tower_role_combo)
@@ -859,10 +1384,13 @@ class ToolboxDialog(QDialog):
             text, warning = format_tower_report(tower, new_tower, slash, hologram, explore)
             if errors:
                 text += "\n\n【部分接口获取失败】\n" + "\n".join(errors)
-            return text, warning
+            return text, warning, tower, new_tower, slash
 
         def done(result):
-            text, warning = result
+            text, warning, tower, new_tower, slash = result
+            history = save_tower_history(self.app_root, tower, new_tower, slash)
+            if history:
+                text += "\n\n" + self._format_history(history)
             self.tower_text.setPlainText(text)
             self.tower_status.setText("获取完成")
             if warning:
@@ -879,7 +1407,7 @@ class ToolboxDialog(QDialog):
         if not self.settings.notify_season:
             return
         today = dt.date.today().isoformat()
-        if getattr(self.settings, "last_season_notify", "") == today:
+        if self.settings.last_season_notify == today:
             return
         tray = getattr(self.parent(), "_tray", None)
         if tray is not None:
@@ -889,10 +1417,7 @@ class ToolboxDialog(QDialog):
                 tray.showMessage("鸣潮 · 赛季提醒", warning, QSystemTrayIcon.MessageIcon.Information, 5000)
             except Exception:
                 pass
-        try:
-            setattr(self.settings, "last_season_notify", today)
-        except Exception:
-            pass
+        self.settings.last_season_notify = today
         self.settings.save(self.app_root)
 
     # ------------------------------------------------------------------ 活动资讯
@@ -902,7 +1427,7 @@ class ToolboxDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         card, box = self._card()
-        box.addWidget(self._section("库街区官方活动 / 资讯 / 公告（免登录）"))
+        box.addWidget(self._section("库街区官方活动 / 资讯 / 公告（国服 · 免登录）"))
         row = QHBoxLayout()
         self.news_type = QComboBox()
         self.news_type.addItem("活动", 1)

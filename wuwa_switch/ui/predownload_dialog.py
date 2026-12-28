@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QDialog
 from .. import predownload as pd
 from ..core import ManagerOptions
 from ..region import Region
+from ..toolbox import DownloadControl
 from . import message_dialog as md
 from .painter import (
     DANGER, FAINT, MUTED, SUCCESS, TEXT, TEXT_SOFT,
@@ -44,6 +45,7 @@ F_BUTTON = _font(14.5, True)
 CLOSE_RECT = _rect(DESIGN_W - 60, 24, 34, 34)
 TRACK_RECT = _rect(56, 268, DESIGN_W - 112, 14)
 BUTTON_RECT = _rect(DESIGN_W - 56 - 140, DESIGN_H - 80, 140, 46)
+PAUSE_RECT = _rect(DESIGN_W - 56 - 140 - 16 - 132, DESIGN_H - 80, 132, 46)
 
 
 def _format_size(value: int) -> str:
@@ -76,11 +78,12 @@ class _DownloadWorker(QThread):
     progress = Signal(int, int, int, int)
     finished_ok = Signal(bool, str)
 
-    def __init__(self, options: ManagerOptions, region: Region, tier: str):
+    def __init__(self, options: ManagerOptions, region: Region, tier: str, control: DownloadControl | None = None):
         super().__init__()
         self._options = options
         self._region = region
         self._tier = tier
+        self._control = control or DownloadControl()
 
     def run(self) -> None:
         try:
@@ -112,6 +115,7 @@ class _DownloadWorker(QThread):
                         plan,
                         lambda done, _t, di, ti, b=base_done, i=base_items: self.progress.emit(
                             b + done, total_bytes, i + di, total_items),
+                        control=self._control,
                     )
                     pd.write_marker(plan, result.failed == 0)
                     base_done += plan.total_bytes
@@ -151,8 +155,12 @@ class PredownloadDialog(QDialog):
         self._started = time.monotonic()
         self._hover_close = False
         self._hover_button = False
+        self._hover_pause = False
+        self._paused = False
+        self._control: DownloadControl | None = None
         self._close_hover = 0.0
         self._button_hover = 0.0
+        self._pause_hover = 0.0
         self._drag_offset: QPoint | None = None
         self._worker: _DownloadWorker | None = None
 
@@ -167,7 +175,9 @@ class PredownloadDialog(QDialog):
         self._working = True
         self._started = time.monotonic()
         self._samples.clear()
-        self._worker = _DownloadWorker(self._options, self._region, self._tier)
+        self._paused = False
+        self._control = DownloadControl()
+        self._worker = _DownloadWorker(self._options, self._region, self._tier, self._control)
         self._worker.status.connect(self._set_state)
         self._worker.footer.connect(self._set_footer)
         self._worker.progress.connect(self._on_progress)
@@ -200,6 +210,7 @@ class PredownloadDialog(QDialog):
     def _on_finished(self, success: bool, message: str) -> None:
         self._working = False
         self._finished = True
+        self._paused = False
         self._success = success
         self._state_text = "下载完成" if success else "下载未完成"
         self._target_fraction = 1.0 if success else self._target_fraction
@@ -212,20 +223,37 @@ class PredownloadDialog(QDialog):
             return "close"
         if BUTTON_RECT.contains(pt):
             return "button"
+        if self._working and not self._finished and PAUSE_RECT.contains(pt):
+            return "pause"
         return ""
+
+    def _toggle_pause(self) -> None:
+        control = self._control
+        if control is None or not self._working or self._finished:
+            return
+        if control.paused:
+            control.resume()
+            self._paused = False
+            self._state_text = "下载中"
+        else:
+            control.pause()
+            self._paused = True
+            self._state_text = "已暂停"
+        self.update()
 
     def mouseMoveEvent(self, event) -> None:
         pt = QPointF(event.position()) / SCALE
         hit = self._hit(pt)
         self._hover_close = hit == "close"
         self._hover_button = hit == "button"
+        self._hover_pause = hit == "pause"
         if self._drag_offset is not None:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
         self.setCursor(Qt.CursorShape.PointingHandCursor if hit else (
             Qt.CursorShape.SizeAllCursor if pt.y() < 88 else Qt.CursorShape.ArrowCursor))
 
     def leaveEvent(self, event) -> None:  # noqa: N802
-        self._hover_close = self._hover_button = False
+        self._hover_close = self._hover_button = self._hover_pause = False
         self.setCursor(Qt.CursorShape.ArrowCursor)
         super().leaveEvent(event)
 
@@ -234,6 +262,9 @@ class PredownloadDialog(QDialog):
             return
         pt = QPointF(event.position()) / SCALE
         hit = self._hit(pt)
+        if hit == "pause":
+            self._toggle_pause()
+            return
         if hit in ("close", "button"):
             self._request_close()
             return
@@ -273,7 +304,8 @@ class PredownloadDialog(QDialog):
             self._display_fraction += (self._target_fraction - self._display_fraction) * ease
             self.update()
         for attr, target in (("_close_hover", 1.0 if self._hover_close else 0.0),
-                             ("_button_hover", 1.0 if self._hover_button else 0.0)):
+                             ("_button_hover", 1.0 if self._hover_button else 0.0),
+                             ("_pause_hover", 1.0 if self._hover_pause else 0.0)):
             cur = getattr(self, attr)
             if abs(target - cur) > 0.003:
                 setattr(self, attr, cur + (target - cur) * 0.35)
@@ -389,6 +421,17 @@ class PredownloadDialog(QDialog):
         p.drawLine(QPointF(56, divider_y), QPointF(DESIGN_W - 56, divider_y))
         _text(p, _elide(p, self._footer_text, F_SMALL, DESIGN_W - 56 - 250), F_SMALL,
               _mix(MUTED, TEXT, 0.12), 56, DESIGN_H - 74)
+
+        if self._working and not self._finished:
+            ph = self._pause_hover
+            pause_accent = SUCCESS if self._paused else ACCENT2
+            _fill_round(p, PAUSE_RECT, 23, _grad(PAUSE_RECT,
+                                                 _mix(pause_accent, (255, 255, 255), 0.08),
+                                                 _mix(pause_accent, (10, 16, 30), 0.55), 90,
+                                                 int(36 + ph * 34), int(24 + ph * 26)))
+            _stroke_round(p, PAUSE_RECT, 23, _col(pause_accent, int(120 + ph * 100)), 1.1)
+            _text_center(p, PAUSE_RECT, "继续下载" if self._paused else "暂停下载", F_BUTTON,
+                         _mix(pause_accent, (255, 255, 255), 0.6 + ph * 0.25))
 
         btn_accent = SUCCESS if (self._finished and self._success) else accent
         bh = self._button_hover

@@ -72,6 +72,9 @@ class ToolboxSettings:
     notify_game_stop: bool = True
     notify_season: bool = True
     last_season_notify: str = ""
+    minimize_after_launch: str = "none"
+    restore_on_game_exit: bool = True
+    custom_launch_exe: str = ""
 
     def __post_init__(self) -> None:
         try:
@@ -94,6 +97,11 @@ class ToolboxSettings:
         self.notify_game_stop = bool(self.notify_game_stop)
         self.notify_season = bool(self.notify_season)
         self.last_season_notify = str(self.last_season_notify or "")
+        self.minimize_after_launch = str(self.minimize_after_launch or "none").strip().lower()
+        if self.minimize_after_launch not in ("none", "taskbar", "tray"):
+            self.minimize_after_launch = "none"
+        self.restore_on_game_exit = bool(self.restore_on_game_exit)
+        self.custom_launch_exe = str(self.custom_launch_exe or "").strip()
 
     @classmethod
     def load(cls, app_root: str | None = None) -> "ToolboxSettings":
@@ -171,10 +179,12 @@ class RateLimiter:
         self._budget = 0.0
         self._last = time.monotonic()
 
-    def consume(self, count: int) -> None:
+    def consume(self, count: int, control: "DownloadControl | None" = None) -> None:
         if count <= 0 or self._limit <= 0:
             return
         while True:
+            if control is not None:
+                control.wait_if_paused()
             with self._lock:
                 limit = self._limit
                 if limit <= 0:
@@ -189,6 +199,36 @@ class RateLimiter:
             time.sleep(wait)
 
 
+class DownloadControl:
+    """下载暂停/继续控制器（线程安全，可同时用于档位下载与预下载）。"""
+
+    def __init__(self) -> None:
+        self._resume = threading.Event()
+        self._resume.set()
+
+    def pause(self) -> None:
+        self._resume.clear()
+
+    def resume(self) -> None:
+        self._resume.set()
+
+    def toggle(self) -> bool:
+        """切换暂停状态，返回切换后是否为暂停。"""
+        if self._resume.is_set():
+            self._resume.clear()
+            return True
+        self._resume.set()
+        return False
+
+    @property
+    def paused(self) -> bool:
+        return not self._resume.is_set()
+
+    def wait_if_paused(self) -> None:
+        while not self._resume.is_set():
+            self._resume.wait(0.2)
+
+
 # --------------------------------------------------------------------------- 游玩统计
 @dataclass
 class PlayTimeStats:
@@ -197,6 +237,10 @@ class PlayTimeStats:
     dates: list[str] = field(default_factory=list)
     last7_seconds: list[int] = field(default_factory=list)
     heat_seconds: list[list[int]] = field(default_factory=list)
+    longest_seconds: int = 0
+    peak_hour: int = -1
+    active_days: int = 0
+    recent: list[tuple[int, int, int]] = field(default_factory=list)
 
 
 def analyze_sessions(sessions: list[dict], now: float | None = None) -> PlayTimeStats:
@@ -207,6 +251,9 @@ def analyze_sessions(sessions: list[dict], now: float | None = None) -> PlayTime
     per_day = {key: 0.0 for key in day_keys}
     heat = [[0.0] * 24 for _ in range(7)]
     total = 0.0
+    longest = 0.0
+    recent: list[tuple[int, int, int]] = []
+    active_dates: set[str] = set()
     for item in sessions or []:
         try:
             start = float(item.get("start") or 0)
@@ -220,6 +267,9 @@ def analyze_sessions(sessions: list[dict], now: float | None = None) -> PlayTime
         if end <= start:
             continue
         total += end - start
+        longest = max(longest, end - start)
+        active_dates.add(dt.datetime.fromtimestamp(start).date().isoformat())
+        recent.append((int(start), int(end), int(end - start)))
         cur = start
         guard = 0
         while cur < end and guard < 24 * 400:
@@ -240,12 +290,21 @@ def analyze_sessions(sessions: list[dict], now: float | None = None) -> PlayTime
                 except ValueError:
                     pass
             cur = seg_end
+    hour_totals = [sum(row[h] for row in heat) for h in range(24)]
+    peak_hour = -1
+    if any(hour_totals):
+        peak_hour = max(range(24), key=lambda h: hour_totals[h])
+    recent.sort(key=lambda item: item[0], reverse=True)
     return PlayTimeStats(
         today_seconds=int(per_day.get(today.isoformat(), 0.0)),
         total_seconds=int(total),
         dates=day_keys,
         last7_seconds=[int(per_day[key]) for key in day_keys],
         heat_seconds=[[int(v) for v in row] for row in heat],
+        longest_seconds=int(longest),
+        peak_hour=peak_hour,
+        active_days=len(active_dates),
+        recent=recent[:10],
     )
 
 
@@ -812,6 +871,137 @@ def fetch_official_events(event_type: int, page_size: int = 15, game_id: int = 3
             "url": "https://www.kurobbs.com/mc/post/" + str(item.get("postId") or ""),
         })
     return result
+
+
+# --------------------------------------------------------------------------- 启动器增强：DLSS / XeSS 检测
+_UPSCALER_FILES = {
+    "nvngx_dlss.dll": "DLSS 超分辨率",
+    "nvngx_dlssg.dll": "DLSS 帧生成",
+    "nvngx_dlssd.dll": "DLSS 光线重建",
+    "libxess.dll": "XeSS",
+    "libxess_dx11.dll": "XeSS DX11",
+    "libxess_fg.dll": "XeSS 帧生成",
+    "libxell.dll": "XeLL 低延迟",
+}
+
+
+def detect_upscalers(game_dir: str) -> list[dict]:
+    """扫描游戏目录内常见 DLSS / XeSS 运行库及版本。"""
+    if not game_dir or not os.path.isdir(game_dir):
+        return []
+    from .native import get_file_version
+
+    found: dict[str, dict] = {}
+    scan_roots = []
+    binaries = os.path.join(game_dir, "Client", "Binaries")
+    if os.path.isdir(binaries):
+        scan_roots.append(binaries)
+    third_party = os.path.join(game_dir, "Engine", "Binaries", "ThirdParty")
+    if os.path.isdir(third_party):
+        scan_roots.append(third_party)
+    for root in scan_roots:
+        for base, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d.lower() not in ("content", "saved")]
+            for name in files:
+                key = name.lower()
+                if key in _UPSCALER_FILES and key not in found:
+                    path = os.path.join(base, name)
+                    found[key] = {
+                        "file": name,
+                        "name": _UPSCALER_FILES[key],
+                        "path": path,
+                        "version": get_file_version(path) or "未知版本",
+                        "size": os.path.getsize(path) if os.path.isfile(path) else 0,
+                    }
+    order = list(_UPSCALER_FILES)
+    return sorted(found.values(), key=lambda item: order.index(item["file"].lower()))
+
+
+# --------------------------------------------------------------------------- 深塔/海墟往期记录
+TOWER_HISTORY_FILE = "tower-history.json"
+
+
+def load_tower_history(app_root: str | None = None) -> list[dict]:
+    path = os.path.join(app_root or default_app_root(), TOWER_HISTORY_FILE)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _remaining_ms(value) -> int:
+    try:
+        ms = int(value)
+        return ms if ms > 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def save_tower_history(app_root: str | None, tower, new_tower, slash) -> list[dict]:
+    """把本次赛季快照合并进往期记录（按玩法 + 结束时间就近去重），返回历史列表。"""
+    history = load_tower_history(app_root)
+    now = dt.datetime.now()
+    entries: list[dict] = []
+    if isinstance(tower, dict) and (tow := tower.get("difficultyList")):
+        stars = 0
+        total = 0
+        for diff in tow or []:
+            if not isinstance(diff, dict):
+                continue
+            for area in diff.get("towerAreaList") or []:
+                if isinstance(area, dict):
+                    stars += int(area.get("star") or 0)
+                    total += int(area.get("maxStar") or 0)
+        entries.append({
+            "mode": "逆境深塔",
+            "endAt": now.timestamp() + _remaining_ms(tower.get("seasonEndTime")) / 1000.0,
+            "summary": "{} / {} ★".format(stars, total),
+        })
+    if isinstance(new_tower, dict) and new_tower.get("modeDetails"):
+        parts = []
+        for mode in new_tower.get("modeDetails") or []:
+            if isinstance(mode, dict):
+                parts.append("{} {} 分".format({0: "稳态", 1: "奇点"}.get(int(mode.get("modeId") or 0), "模式"), mode.get("score", 0)))
+        entries.append({
+            "mode": "终焉矩阵",
+            "endAt": now.timestamp() + _remaining_ms(new_tower.get("endTime")) / 1000.0,
+            "summary": " · ".join(parts) or "暂无记录",
+        })
+    if isinstance(slash, dict) and slash.get("difficultyList"):
+        best = []
+        for diff in slash.get("difficultyList") or []:
+            if isinstance(diff, dict) and int(diff.get("difficulty") or 0) in (1, 2):
+                best.append("{} {} 分".format("湍渊" if int(diff.get("difficulty") or 0) == 2 else "再生", diff.get("allScore", 0)))
+        entries.append({
+            "mode": "再生海域",
+            "endAt": now.timestamp() + _remaining_ms(slash.get("seasonEndTime")) / 1000.0,
+            "summary": " · ".join(best) or "暂无记录",
+        })
+    changed = False
+    for entry in entries:
+        duplicate = False
+        for old in history:
+            if old.get("mode") == entry["mode"] and abs(float(old.get("endAt") or 0) - entry["endAt"]) < 3 * 86400:
+                old.update(entry)
+                old["updated"] = now.strftime("%Y-%m-%d %H:%M")
+                duplicate = True
+                break
+        if not duplicate:
+            entry["updated"] = now.strftime("%Y-%m-%d %H:%M")
+            history.append(entry)
+        changed = True
+    if changed:
+        history.sort(key=lambda item: float(item.get("endAt") or 0))
+        history = history[-60:]
+        try:
+            _atomic_write_json(os.path.join(app_root or default_app_root(), TOWER_HISTORY_FILE), history)
+        except OSError:
+            pass
+    return history
 
 
 # --------------------------------------------------------------------------- 加密存储辅助（仅做本地混淆）

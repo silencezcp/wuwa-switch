@@ -35,7 +35,7 @@ from .. import APP_TITLE
 from .. import background as bg_media
 from .. import process as proc_util
 from .. import tier_download as td
-from ..toolbox import PlayTimeTracker, ToolboxSettings
+from ..toolbox import DownloadControl, PlayTimeTracker, ToolboxSettings
 from ..account import AccountData, AccountSnapshot, load_cached_snapshot, snapshot_for
 from ..integrity import TierReport
 from ..core import Manager, ManagerOptions, ManagerStatus, RegionSnapshotInfo
@@ -2230,6 +2230,7 @@ class MainWindow(QWidget):
             "done": 0, "total": plan.total_bytes, "items": 0, "all": len(plan.items)}
         self._tier_dl_prev = (self._now, 0)
         self._tier_dl_speed = 0.0
+        self._tier_dl_control = DownloadControl()
         self.update()
 
         def progress(done_bytes, total_bytes, items_done, items_all):
@@ -2237,8 +2238,10 @@ class MainWindow(QWidget):
                 "done": done_bytes, "total": total_bytes,
                 "items": items_done, "all": items_all}
 
+        control = self._tier_dl_control
+
         def work():
-            result = td.execute_tier_download(plan, progress)
+            result = td.execute_tier_download(plan, progress, control)
             try:
                 status = self._manager.inspect(False)
             except Exception:  # noqa: BLE001 - 刷新状态失败不影响已完成的下载
@@ -2249,6 +2252,7 @@ class MainWindow(QWidget):
             result, status = outcome
             self._tier_dl_active = False
             self._busy = False
+            self._tier_dl_control = None
             if status is not None:
                 self._status = status
             if hasattr(self, "_integrity_busy"):
@@ -2271,6 +2275,7 @@ class MainWindow(QWidget):
         def failed(message):
             self._tier_dl_active = False
             self._busy = False
+            self._tier_dl_control = None
             if hasattr(self, "_integrity_busy"):
                 self._invalidate_integrity()
                 self._start_integrity_check()
@@ -2450,6 +2455,18 @@ class MainWindow(QWidget):
                 tray.showMessage("鸣潮", "游戏已启动，正在记录游玩时长", QSystemTrayIcon.MessageIcon.Information, 2500)
             elif stopped and settings.notify_game_stop:
                 tray.showMessage("鸣潮", "游戏已退出，游玩时长已记录", QSystemTrayIcon.MessageIcon.Information, 2500)
+        except Exception:
+            pass
+        try:
+            if started:
+                if settings.minimize_after_launch == "taskbar":
+                    self.showMinimized()
+                elif settings.minimize_after_launch == "tray":
+                    self.hide()
+            elif stopped and settings.restore_on_game_exit:
+                self.showNormal()
+                self.raise_()
+                self.activateWindow()
         except Exception:
             pass
 

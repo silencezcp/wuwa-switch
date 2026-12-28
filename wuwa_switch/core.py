@@ -935,7 +935,14 @@ class Manager:
             raise SwitchException("找不到游戏主程序：" + exe)
         from .toolbox import ToolboxSettings, build_launch_arguments
 
-        arguments = build_launch_arguments(tier, ToolboxSettings.load(self._options.app_root))
+        settings = ToolboxSettings.load(self._options.app_root)
+        arguments = build_launch_arguments(tier, settings)
+        custom = settings.custom_launch_exe
+        if custom:
+            candidate = custom if os.path.isabs(custom) else os.path.join(directory, custom)
+            if not os.path.isfile(candidate):
+                raise SwitchException("找不到自定义启动文件：" + candidate)
+            exe = candidate
         self.log("LAUNCH-DIRECT " + region_key(region) + " -> " + exe + " " + arguments)
         try:
             proc_util.launch_detached(exe, arguments, cwd=directory)

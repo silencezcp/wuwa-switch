@@ -219,11 +219,98 @@ def test_toolbox_dialog_constructs_offscreen(tmp_path, monkeypatch):
 
     dialog = ToolboxDialog(None)
     try:
-        assert dialog.nav.count() == 7
-        for i in range(dialog.nav.count()):
-            dialog.nav.setCurrentRow(i)
+        assert len(dialog._cards) == 9
+        assert dialog.body_stack.currentIndex() == 0
         dialog.show()
         QApplication.processEvents()
-        assert dialog.stack.currentIndex() == 6
+        for key in list(dialog._cards):
+            dialog._open_card(key)
+            QApplication.processEvents()
+            assert dialog.body_stack.currentIndex() == 1
+            dialog._go_home()
+            QApplication.processEvents()
+            assert dialog.body_stack.currentIndex() == 0
     finally:
         dialog.close()
+
+
+def test_download_control_pause_and_resume():
+    import threading
+
+    from wuwa_switch.toolbox import DownloadControl
+
+    control = DownloadControl()
+    assert not control.paused
+    control.pause()
+    assert control.paused
+    done = []
+    worker = threading.Thread(target=lambda: (control.wait_if_paused(), done.append(1)))
+    worker.start()
+    time.sleep(0.15)
+    assert not done
+    control.resume()
+    worker.join(1.5)
+    assert done == [1]
+    assert control.toggle() is True and control.paused
+    assert control.toggle() is False and not control.paused
+
+
+def test_playtime_insights_fields():
+    from wuwa_switch.toolbox import analyze_sessions
+
+    start = 1_767_000_000.0
+    sessions = [
+        {"start": start, "end": start + 3600},
+        {"start": start + 7200, "end": start + 7200 + 600},
+        {"start": start + 200_000, "end": start + 200_000 + 1800},
+    ]
+    stats = analyze_sessions(sessions, now=start + 210_000)
+    assert stats.longest_seconds == 3600
+    assert stats.active_days == 2
+    assert stats.recent and stats.recent[0][2] == 1800
+    assert stats.peak_hour >= 0
+
+
+def test_detect_upscalers_and_tower_history(tmp_path):
+    from wuwa_switch import toolbox
+
+    win64 = tmp_path / "Client" / "Binaries" / "Win64"
+    win64.mkdir(parents=True)
+    (win64 / "nvngx_dlss.dll").write_bytes(b"dlss")
+    (win64 / "libxess.dll").write_bytes(b"xess")
+    (win64 / "other.dll").write_bytes(b"x")
+    rows = toolbox.detect_upscalers(str(tmp_path))
+    files = [r["file"] for r in rows]
+    assert files == ["nvngx_dlss.dll", "libxess.dll"]
+    assert rows[0]["name"] == "DLSS 超分辨率" and rows[1]["name"] == "XeSS"
+    assert toolbox.detect_upscalers(str(tmp_path / "missing")) == []
+
+    tower = {"isUnlock": True, "seasonEndTime": 2 * 86400000,
+             "difficultyList": [{"difficulty": 3, "towerAreaList": [{"star": 6, "maxStar": 12}]}]}
+    new_tower = {"isUnlock": True, "endTime": 5 * 86400000,
+                 "modeDetails": [{"modeId": 0, "score": 5500}]}
+    slash = {"seasonEndTime": 9 * 86400000,
+             "difficultyList": [{"difficulty": 1, "allScore": 3000}]}
+    first = toolbox.save_tower_history(str(tmp_path), tower, new_tower, slash)
+    second = toolbox.save_tower_history(str(tmp_path), tower, new_tower, slash)
+    assert len(first) == 3 and len(second) == 3
+    modes = {item["mode"]: item["summary"] for item in second}
+    assert "6 / 12" in modes["逆境深塔"]
+    assert "5500" in modes["终焉矩阵"]
+    assert "3000" in modes["再生海域"]
+    loaded = toolbox.load_tower_history(str(tmp_path))
+    assert len(loaded) == 3
+
+
+def test_toolbox_settings_new_fields_roundtrip(tmp_path):
+    from wuwa_switch.toolbox import ToolboxSettings
+
+    s = ToolboxSettings(minimize_after_launch="invalid", restore_on_game_exit=False, custom_launch_exe=" custom.exe ")
+    assert s.minimize_after_launch == "none"
+    assert s.custom_launch_exe == "custom.exe"
+    s.minimize_after_launch = "tray"
+    s.save(str(tmp_path))
+    loaded = ToolboxSettings.load(str(tmp_path))
+    assert loaded.minimize_after_launch == "tray"
+    assert loaded.restore_on_game_exit is False
+    assert loaded.custom_launch_exe == "custom.exe"
