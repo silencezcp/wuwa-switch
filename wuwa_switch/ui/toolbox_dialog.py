@@ -303,12 +303,12 @@ class ToolboxDialog(QDialog):
         title_box.addWidget(self.header_caption)
         header.addLayout(title_box)
         header.addStretch(1)
-        close_btn = QPushButton("✕")
-        close_btn.setObjectName("closeBtn")
-        close_btn.setFixedSize(38, 34)
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.reject)
-        header.addWidget(close_btn)
+        self.close_btn = QPushButton("✕")
+        self.close_btn.setObjectName("closeBtn")
+        self.close_btn.setFixedSize(38, 34)
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.clicked.connect(self.reject)
+        header.addWidget(self.close_btn)
         outer.addLayout(header)
 
         self.body_stack = QStackedWidget()
@@ -428,6 +428,7 @@ class ToolboxDialog(QDialog):
         self.detail_stack.setCurrentWidget(page)
         self.body_stack.setCurrentIndex(1)
         self.back_btn.show()
+        self.close_btn.hide()
         self.header_title.setText("工具箱 · " + title)
         if hasattr(page, "on_show"):
             page.on_show()
@@ -435,6 +436,7 @@ class ToolboxDialog(QDialog):
     def _go_home(self) -> None:
         self.body_stack.setCurrentIndex(0)
         self.back_btn.hide()
+        self.close_btn.show()
         self.header_title.setText("工具箱 · 国服")
         self._refresh_dashboard_status()
 

@@ -227,9 +227,11 @@ def test_toolbox_dialog_constructs_offscreen(tmp_path, monkeypatch):
             dialog._open_card(key)
             QApplication.processEvents()
             assert dialog.body_stack.currentIndex() == 1
+            assert dialog.close_btn.isHidden() and not dialog.back_btn.isHidden()
             dialog._go_home()
             QApplication.processEvents()
             assert dialog.body_stack.currentIndex() == 0
+            assert not dialog.close_btn.isHidden() and dialog.back_btn.isHidden()
     finally:
         dialog.close()
 
