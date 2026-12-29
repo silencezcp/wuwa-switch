@@ -997,6 +997,18 @@ class MainWindow(QWidget):
             self._refresh_integrity()
         self.update()
 
+    def _preserve_status_sizes(self, status: ManagerStatus) -> ManagerStatus:
+        """不重新扫描占用空间时，沿用上一次统计到的各服占用字节数与文件数。"""
+        current = getattr(self, "_status", None)
+        regions = getattr(status, "regions", None)
+        previous_regions = getattr(current, "regions", None)
+        if regions and previous_regions:
+            previous = {r.region: (r.game_bytes, r.game_files) for r in previous_regions}
+            for r in regions:
+                if not r.game_bytes and r.region in previous:
+                    r.game_bytes, r.game_files = previous[r.region]
+        return status
+
     def _refresh(self, include_sizes: bool = False) -> None:
         if self._refreshing:
             if include_sizes:
@@ -1023,11 +1035,8 @@ class MainWindow(QWidget):
         def done(result):
             self._refreshing = False
             status, settings = result
-            if not include_sizes and self._status is not None and status.regions:
-                previous = {r.region: (r.game_bytes, r.game_files) for r in self._status.regions}
-                for r in status.regions:
-                    if not r.game_bytes and r.region in previous:
-                        r.game_bytes, r.game_files = previous[r.region]
+            if not include_sizes:
+                status = self._preserve_status_sizes(status)
             self._status = status
             self._settings = settings
             if not self._user_selected and status.is_ready and status.active_key:
@@ -2254,7 +2263,7 @@ class MainWindow(QWidget):
             self._busy = False
             self._tier_dl_control = None
             if status is not None:
-                self._status = status
+                self._status = self._preserve_status_sizes(status)
             if hasattr(self, "_integrity_busy"):
                 self._invalidate_integrity()
                 self._start_integrity_check()
@@ -2331,7 +2340,7 @@ class MainWindow(QWidget):
 
         def done(result):
             self._busy = False
-            self._status = result
+            self._status = self._preserve_status_sizes(result)
             self.update()
             self._flash("已请求启动：" + display_name(self._selected))
 
@@ -2380,7 +2389,7 @@ class MainWindow(QWidget):
             self._manager.launch_official(region)
             return self._manager.inspect(False)
 
-        self._run_bg(work, lambda s: (setattr(self, "_status", s), self.update(), self._flash("已请求启动官方启动器")), self._show_error)
+        self._run_bg(work, lambda s: (setattr(self, "_status", self._preserve_status_sizes(s)), self.update(), self._flash("已请求启动官方启动器")), self._show_error)
 
     def _on_game_update(self) -> None:
         try:
