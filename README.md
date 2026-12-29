@@ -9,7 +9,7 @@
 >   - 界面：`.venv\Scripts\python.exe main.py`；命令行：`.venv\Scripts\python.exe main.py status`；测试：`.venv\Scripts\python.exe -m pytest`
 >   - 发布：`powershell -ExecutionPolicy Bypass -File build.ps1`（测试 → 源码变化时版本补丁号 +0.0.1 → 提交/打标签/推送 → PyAppify 打包 → 部署到 `E:\WuWa Switch` → 上传 `WuWa-Switch.exe` 与便携包到 Gitee Release）
 >   - 打包配置见 `pyappify.yml`：更新源 `git_url` 指向 Gitee 仓库，版本 = git 标签 `vX.Y.Z`。
-> - **后续迁移中**：资源下载/校验/预下载、抽卡档案与 WebDAV 云同步、账号状态、兑换码、画质清理、背景动图；原 C# 源码保留在 `src/` 供对照（旧的 C# 构建脚本已被 Python 版 `build.ps1` 取代）。
+> - **后续迁移中**：资源下载/校验/预下载、抽卡档案与 WebDAV 云同步、账号状态、兑换码、画质清理、背景动图；原 C# 源码与测试已清理，仅保留 Python 实现（构建脚本为 `build.ps1`）。
 >
 > 以下为原 C# 版（v1.0.x）使用说明，界面布局、路径与操作方式仍适用于 Python 版。
 
@@ -447,9 +447,9 @@ CLI 同样支持：`WuWaCli gacha webdav config-show | config-set | test | sync 
 
 软件启动时后台比对版本后，底部状态行显示 `本地 3.8.0 → 官方正式版 4.0.0 · 点主按钮「更新」直接升级`，预下载开放时则提示 `点右侧「预下载」备资源`。
 
-**官方启动器动图背景（自动跟随版本更新）**：主界面背景使用官方启动器 CDN 同款动态背景视频（4.0 版为 2026-12-18 发布的 H.264 2048×1216、30 fps、12 秒无缝循环，约 5.25 MiB），构建时按**原始 2048×1216 分辨率**抽取为 12 fps 共 144 帧高质量 JPEG（ffmpeg `-q:v 3`）打包成单个嵌入资源 `assets/bg/official-bg.bin`（约 53 MiB，嵌入 exe）。运行时 `src/BackgroundAnimation.cs` 以 LRU 缓存按需解码（最多保留 12 帧）并在后台线程预取下一帧，**单帧不透明绘制、不做交叉淡化叠加**以保证最清晰锐利；普通模式叠加深色渐变遮罩保证卡片与文字可读，纯净动图模式完全去掉遮罩、提示文字与边框，只显示原画质画面。若动图资源缺失会自动回退到旧版程序化光效。
+**官方启动器动图背景（自动跟随版本更新）**：主界面背景使用官方启动器 CDN 同款动态背景视频（4.0 版为 2026-12-18 发布的 H.264 2048×1216、30 fps、12 秒无缝循环，约 5.25 MiB），构建时按**原始 2048×1216 分辨率**抽取为 12 fps 共 144 帧高质量 JPEG（ffmpeg `-q:v 3`）打包成单个嵌入资源 `assets/bg/official-bg.bin`（约 53 MiB，嵌入 exe）。运行时 `wuwa_switch/background.py` 以 LRU 缓存按需解码（最多保留 12 帧）并在后台线程预取下一帧，**单帧不透明绘制、不做交叉淡化叠加**以保证最清晰锐利；普通模式叠加深色渐变遮罩保证卡片与文字可读，纯净动图模式完全去掉遮罩、提示文字与边框，只显示原画质画面。若动图资源缺失会自动回退到旧版程序化光效。
 
-**后续版本动图自动切换**：每次版本核对读取官方 `index.json` 后，还会读取 `config.functionCode.background` 指向的官方背景配置（`<official>/background/<hash>/zh-Hans.json` → `backgroundFile`）。`src/BackgroundMedia.cs` 的 `BackgroundAutoUpdater` 把该视频地址与本地 `bg\state.json` 记录比较：地址变化时下载新视频，按内容 MD5 判断是否需要转换；需要时用 Windows 内置 Media Foundation（系统自带 H.264 解码器，不依赖 ffmpeg 或第三方组件）按 12 fps 解码并保留原始 2048×1216 分辨率、以 JPEG 质量 95 编码，写入 `bg\current.bin` 后立即在界面上切换（旧动画安全释放），下次启动优先加载缓存；若新视频与内置版本内容一致则复用内置帧包并清理旧缓存。下载或转换失败、离线或官方配置暂不可用时保持当前背景不变。如需手动重打内置帧包可运行 `python tools\make_bg.py --video <mp4>`。
+**后续版本动图自动切换**：每次版本核对读取官方 `index.json` 后，还会读取 `config.functionCode.background` 指向的官方背景配置（`<official>/background/<hash>/zh-Hans.json` → `backgroundFile`）。`wuwa_switch/background.py` 中的自动更新逻辑把该视频地址与本地 `bg\state.json` 记录比较：地址变化时下载新视频，按内容 MD5 判断是否需要转换；需要时用 Windows 内置 Media Foundation（系统自带 H.264 解码器，不依赖 ffmpeg 或第三方组件）按 12 fps 解码并保留原始 2048×1216 分辨率、以 JPEG 质量 95 编码，写入 `bg\current.bin` 后立即在界面上切换（旧动画安全释放），下次启动优先加载缓存；若新视频与内置版本内容一致则复用内置帧包并清理旧缓存。下载或转换失败、离线或官方配置暂不可用时保持当前背景不变。如需手动重打内置帧包可运行 `python tools\make_bg.py --video <mp4>`。
 
 **完全不依赖官方启动器进程**：工具直接读取官方 `index.json` 与 CDN 清单，用自带的 `tools\hpatchz.exe` 应用差分，并更新 `launcherDownloadConfig.json` 版本登记；预下载固定写入游戏本体 `<游戏目录>\launcherDownload\<分包>\<版本>`（官方同款路径）。
 
@@ -496,7 +496,7 @@ CLI 同样支持：`WuWaCli gacha webdav config-show | config-set | test | sync 
 - 自动测试 **348 项全部通过**（58 项目录/切换/运行保护、52 项抽卡、17 项实时账号、34 项路径设置与档位扫描、52 项官方资源通道/分包清单/逐档完整性/预下载计划/分段下载区间/CDN 斜杠拼接/网速动态单位/ETA 估算/启动复用判定/清单安装路径结构化校验（档位专属目录与版本目录自动放行、未来新增资源目录兼容、跨档位与客户端外路径拒绝）、游戏托管视频资源排除、63 项增量应用（含本地预下载缓存离线应用、应用一个分包即清理其下载缓存、延迟版本登记与重试标记、官方预下载完成状态登记 UHD/HD/SD 全档位）、17 项档位清理（删除 UHD/SD、缓存与版本登记、保留共享数据）、38 项 WebDAV 云同步（凭证加密、连接测试、目录创建、服务器根路径不误建、合并去重幂等、双设备往返、恢复、自动同步触发判定、错误处理）、17 项背景动图自动更新（官方 index 与背景配置解析、WWBG 帧包编解码与绘制、缓存与内置版本切换判定）），覆盖目录/切换/运行保护、抽卡、实时账号、路径设置与档位扫描，以及官方资源通道与增量更新闭环。抽卡部分覆盖链接解析、加密日志提取、官方请求与 13 池遍历、同秒重复抽卡保真、幂等同步、部分失败、失效令牌、原子备份、损坏档案保护、原生/WaveTools/bundle 导入导出互操作、每池独立垫抽/重置、50/50 歪与保底排除、UP 平均出金、欧皇评级、标准池名册与内嵌图标包（67 角色 / 127 武器）解码匹配；实时账号部分覆盖波片插值预测、账号字段解析、国服/国际服端点区分、Chromium 本地存储 LevelDB WAL 的 PUT/DELETE 与 UTF-8/UTF-16 值解码。国服用到的 Snappy 压缩 SSTable 读取也在真实官方缓存上验证通过。路径设置测试覆盖 UHD、HD、SD 独立识别、三个档位同时存在时的顺序、无效目录提示、手动路径保存/重读、损坏设置容错、两服路径到管理器选项的映射，以及填入的客户端路径（含启动器联接）按原样使用、不做区服映射或目标解析的回归用例。
 - 本次真实直启、两来源强制关闭与进程检测见上表及 [管理日志](<E:/WuWa Switch/logs/manager.log>)。`build.ps1` 的自动测试不会操作真实游戏，真实进程关闭仅在上述人工确认的实机验证中执行。
 - 真实抽卡同步只读取本机日志并访问官方抽卡接口，不修改游戏文件。自动测试不访问真实账号；实时账号接口与抽卡同步的真实数据均是在您已登录官方启动器并打开唤取记录后单独实测。
-- 源码：[src](src)、[tests](tests)、[build.ps1](build.ps1)；Windows 自带 .NET Framework 4.8 C# 编译器与 WinForms/GDI+，无第三方运行时依赖。
+- 源码：[wuwa_switch](wuwa_switch)、[tests](tests)、[build.ps1](build.ps1)、[main.py](main.py)；Python 3.12 + PySide6，PyAppify 打包，无 .NET 运行时依赖。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1

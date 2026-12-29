@@ -1,7 +1,7 @@
 """Rebuild assets/bg/official-bg.bin from an official background video.
 
 The runtime copies the newest official background automatically (see
-src/BackgroundMedia.cs); this script only refreshes the built-in fallback
+wuwa_switch/background.py); this script only refreshes the built-in fallback
 that ships inside the exe. Requires ffmpeg (set FFMPEG or put it on PATH).
 
 Example:
@@ -93,7 +93,7 @@ def main() -> int:
     out.write_bytes(pack)
     print(f"wrote {out} ({len(pack)} bytes, {count} frames, {WIDTH}x{HEIGHT} @ {FPS} fps)")
     print(f"source video md5: {digest}")
-    print("If this embeds a newer official clip, update BackgroundMedia.EmbeddedSourceMd5 in src/BackgroundMedia.cs")
+    print("If this embeds a newer official clip, update EMBEDDED_SOURCE_MD5 in wuwa_switch/background.py")
     return 0
 
 
