@@ -63,6 +63,18 @@ class GachaApiException(GachaException):
         self.message = message
 
 
+class GachaLinkExpired(GachaException):
+    """抽卡记录链接已失效，携带区服信息用于精确提示与多区服回退。"""
+
+    def __init__(self, region: str, uid: str = ""):
+        label = region_name(region)
+        suffix = "（UID {}）".format(mask_uid(uid)) if uid else ""
+        super().__init__(
+            "{}抽卡记录链接已失效{}。请先在游戏内重新打开「唤取 → 唤取记录」，再回来扫描同步。".format(label, suffix)
+        )
+        self.region = region
+
+
 def _name_key(name: str) -> str:
     return "".join(
         ch for raw in (name or "").strip()
@@ -665,7 +677,7 @@ def sync_from_url(store: GachaStore, url_text: str, progress=None) -> SyncResult
             all_rows.extend(parse_api_response(raw, pool))
         except GachaApiException as exc:
             if exc.code == -1:
-                raise GachaException(str(exc)) from exc
+                raise GachaLinkExpired(link.region, link.player_id) from exc
             errors.append("{}：{}".format(display_pool_name(pool), exc))
         except GachaException as exc:
             errors.append("{}：{}".format(display_pool_name(pool), exc))
@@ -752,6 +764,19 @@ def scan_game_logs() -> list[tuple[str, dt.datetime, str, GachaLink]]:
     return found
 
 
+def _latest_links_by_region(candidates: list) -> list:
+    """每个区服只保留日志中最新的一个抽卡链接，按日志时间排序。"""
+    seen: set[str] = set()
+    ordered = []
+    for item in candidates:
+        region = item[3].region
+        if region in seen:
+            continue
+        seen.add(region)
+        ordered.append(item)
+    return ordered
+
+
 def sync_latest_from_logs(store: GachaStore, progress=None) -> SyncResult:
     candidates = scan_game_logs()
     if not candidates:
@@ -759,7 +784,32 @@ def sync_latest_from_logs(store: GachaStore, progress=None) -> SyncResult:
             "未在游戏日志中找到抽卡记录链接。\n\n请先进入游戏，打开「唤取 → 唤取记录」并等页面加载一次，"
             "再点击同步（游戏可以保持运行）；如果刚打开过仍失败，可尝试直接粘贴链接同步。"
         )
-    return sync_from_url(store, candidates[0][3].raw_url, progress)
+    attempts = _latest_links_by_region(candidates)
+    expired: list[str] = []
+    failures: list[str] = []
+    for _path, _mtime, _log_region, link in attempts:
+        try:
+            return sync_from_url(store, link.raw_url, progress)
+        except GachaLinkExpired as exc:
+            expired.append(exc.region)
+        except GachaException as exc:
+            first_line = str(exc).splitlines()[0] if str(exc) else "同步失败"
+            failures.append("{}：{}".format(region_name(link.region), first_line))
+    if len(expired) >= 2:
+        raise GachaException(
+            "国服和国际服的抽卡记录链接均已失效。请在游戏内分别重新打开对应区服的"
+            "「唤取 → 唤取记录」，再回来扫描同步。"
+        )
+    if len(expired) == 1 and not failures:
+        region = expired[0]
+        raise GachaException(
+            "{}抽卡记录链接已失效。请先在游戏内重新打开「唤取 → 唤取记录」，再回来扫描同步。".format(
+                region_name(region)
+            )
+        )
+    details = ["{}抽卡记录链接已失效".format(region_name(region)) for region in expired]
+    details.extend(failures)
+    raise GachaException("抽卡记录同步失败：\n" + "\n".join(details))
 
 
 # ------------------------------------------------------------------ 导入导出
