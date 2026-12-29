@@ -80,6 +80,7 @@ F_SMALL_BOLD = _font(13, True)
 F_MICRO = _font(10)
 F_MICRO_BOLD = _font(10, True)
 F_MICRO_LATIN = _font(9, False, "Bahnschrift")
+F_TAG = _font(9)
 
 ACTION_LABELS = (
     "扫描日志并同步", "粘贴链接同步", "导入 JSON", "导出当前账号",
@@ -89,8 +90,14 @@ ACTION_IDS = ("scan-log", "sync-link", "import", "export-one", "export-all", "op
 ACTION_WIDTHS = (200, 175, 132, 152, 132, 102, 235)
 
 
-def _tab_rects() -> list[QRectF]:
-    return [_rect(40 + i * 200, 98, 190, 36) for i in range(5)]
+TAB_GAP = 6.0
+
+
+def _tab_rects(count: int = 5) -> list[QRectF]:
+    count = max(1, min(5, int(count or 1)))
+    available = BASE_W - 80.0
+    width = min(260.0, (available - TAB_GAP * (count - 1)) / count)
+    return [_rect(40 + i * (width + TAB_GAP), 98, width, 36) for i in range(count)]
 
 
 def _gallery_chip_rects() -> list[QRectF]:
@@ -402,8 +409,9 @@ class GachaDialog(QDialog):
             for i, r in enumerate(_history_tab_rects()):
                 if r.contains(pt):
                     return "history", i
-            for i, r in enumerate(_tab_rects()):
-                if i < len(self._ordered_accounts()) and r.contains(pt):
+            tabs = self._ordered_accounts()[:5]
+            for i, r in enumerate(_tab_rects(len(tabs))):
+                if r.contains(pt):
                     return "tab", i
         return "", -1
 
@@ -637,10 +645,11 @@ class GachaDialog(QDialog):
 
     def _draw_dashboard(self, p: QPainter) -> None:
         accounts = self._ordered_accounts()[:5]
+        rects = _tab_rects(len(accounts))
         for i, account in enumerate(accounts):
             sel = account.uid == self._selected_uid
             hovered = self._hover_tab == i
-            r = _tab_rects()[i]
+            r = rects[i]
             tint = GOLD if sel else ((205, 180, 130) if hovered else (125, 141, 168))
             _fill_round(p, r, 13, _col(GOLD, 27) if sel else (
                 (28, 39, 62) if hovered else (17, 24, 41)))
@@ -648,10 +657,23 @@ class GachaDialog(QDialog):
                 _col(GOLD, 120) if hovered else _col((43, 55, 81))), 1.25 if sel else (1.15 if hovered else 1.0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(_col(tint))
-            p.drawEllipse(QPointF(r.x() + 19, r.y() + 19), 4, 4)
-            _text(p, "{} · UID {}".format(gd.region_name(account.region), gd.mask_uid(account.uid)),
-                  F_CHIP, GOLD_BRIGHT if sel else (TEXT if hovered else TEXT_SOFT), r.x() + 32, r.y() + 9.2)
-        _text_right(p, BASE_W - 40, 112, "多账号按 UID 分库保存，互不混合", F_TINY, MUTED)
+            p.drawEllipse(QPointF(r.x() + 18, r.y() + 19), 4, 4)
+            primary = "{} · UID {}".format(gd.region_name(account.region), gd.mask_uid(account.uid))
+            _text(p, primary, F_CHIP, GOLD_BRIGHT if sel else (TEXT if hovered else TEXT_SOFT), r.x() + 30, r.y() + 9.2)
+            suffix, state = gd.link_expiry_state(account)
+            if suffix:
+                sx = r.x() + 30 + _text_width(p, primary, F_CHIP) + 4
+                tag = "· " + suffix
+                tag_width = _text_width(p, tag, F_TAG)
+                if sx + tag_width <= r.right() - 8:
+                    if state == "expired":
+                        tag_color = (255, 165, 150) if sel else (255, 138, 124)
+                    else:
+                        tag_color = (232, 208, 162) if sel else (112, 205, 196)
+                    _text_center(p, _rect(sx, r.y(), tag_width + 2, r.height()),
+                                 tag, F_TAG, tag_color, 235 if sel else 215)
+        if not rects or rects[-1].right() < BASE_W - 210:
+            _text_right(p, BASE_W - 40, 112, "多账号按 UID 分库保存，互不混合", F_TINY, MUTED)
         account = self._selected_account()
         if account is None:
             return

@@ -236,3 +236,127 @@ def test_sync_latest_single_region_expired_names_it(tmp_path, monkeypatch):
         gd.sync_latest_from_logs(store)
     text = str(info.value)
     assert text.startswith("国服抽卡记录链接已失效") and "国际服" not in text
+
+
+def test_extract_log_links_parses_creation_timestamp():
+    import datetime as dt
+
+    log = (
+        "[2026.12.29-23.58.01:123][1][GameThread] nothing\n"
+        "[2026.12.30-00.46.09:057][754][GameThread] Display: OpenWebView [sdkJson: {\"url\":\""
+        + LINK + "\"}]\n"
+    )
+    links = gd.extract_log_links(log)
+    assert len(links) == 1
+    expected = dt.datetime(2026, 12, 30, 0, 46, 9, 57000).timestamp()
+    assert abs(links[0].created_at - expected) < 0.01
+    assert gd.extract_log_links("no timestamp " + LINK)[0].created_at == 0.0
+
+
+def test_link_expiry_state_valid_expired_and_fallback():
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 30, 1, 0, 0).timestamp()
+    account = gd.GachaAccount(uid="100001", link_created_at=now - 600)
+    text, state = gd.link_expiry_state(account, now=now)
+    assert state == "valid" and text == "预计 01:20 失效"
+
+    account.link_created_at = now - 31 * 60
+    text, state = gd.link_expiry_state(account, now=now)
+    assert state == "expired" and text == "已失效"
+
+    legacy = gd.GachaAccount(uid="100002", last_sync_at="2026-12-30 00:20:00 +0800")
+    text, state = gd.link_expiry_state(legacy, now=now)
+    assert state == "expired" and text == "已失效"
+    legacy.last_sync_at = "2026-12-30 00:50:00 +0800"
+    text, state = gd.link_expiry_state(legacy, now=now)
+    assert state == "valid" and text == "预计 01:20 失效"
+
+    assert gd.link_expiry_state(gd.GachaAccount(uid="100003"), now=now) == ("", "unknown")
+
+
+def test_sync_from_url_stores_link_created_time_and_roundtrips(tmp_path, monkeypatch):
+    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
+    monkeypatch.setattr(gd, "_post", lambda url, body, timeout=15.0: json.dumps({"code": 0, "data": []}))
+    store = gd.GachaStore(str(tmp_path))
+    created = 1_767_100_000.0
+    gd.sync_from_url(store, LINK, link_time=created)
+    loaded = store.load()
+    account = loaded.find("100001")
+    assert account is not None and account.link_created_at == created
+    raw = json.loads((tmp_path / "gacha-data.json").read_text(encoding="utf-8"))
+    assert raw["accounts"][0]["linkCreatedAt"] == created
+
+
+def test_account_tabs_fit_within_width():
+    from wuwa_switch.ui.gacha_dialog import _tab_rects
+    from wuwa_switch.ui.painter import BASE_W
+
+    for count in range(1, 6):
+        rects = _tab_rects(count)
+        assert len(rects) == count
+        assert rects[0].x() == 40 and rects[-1].right() <= BASE_W - 40 + 0.01
+        for left, right in zip(rects, rects[1:]):
+            assert left.right() < right.x()
+
+
+def test_extract_log_links_parses_creation_timestamp():
+    import datetime as dt
+
+    log = (
+        "[2026.12.29-23.58.01:123][1][GameThread] nothing\n"
+        "[2026.12.30-00.46.09:057][754][GameThread] Display: OpenWebView [sdkJson: {\"url\":\""
+        + LINK + "\"}]\n"
+    )
+    links = gd.extract_log_links(log)
+    assert len(links) == 1
+    expected = dt.datetime(2026, 12, 30, 0, 46, 9, 57000).timestamp()
+    assert abs(links[0].created_at - expected) < 0.01
+    assert gd.extract_log_links("no timestamp " + LINK)[0].created_at == 0.0
+
+
+def test_link_expiry_state_valid_expired_and_fallback():
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 30, 1, 0, 0).timestamp()
+    account = gd.GachaAccount(uid="100001", link_created_at=now - 600)
+    text, state = gd.link_expiry_state(account, now=now)
+    assert state == "valid" and text == "预计 01:20 失效"
+
+    account.link_created_at = now - 31 * 60
+    text, state = gd.link_expiry_state(account, now=now)
+    assert state == "expired" and text == "已失效"
+
+    legacy = gd.GachaAccount(uid="100002", last_sync_at="2026-12-30 00:20:00 +0800")
+    text, state = gd.link_expiry_state(legacy, now=now)
+    assert state == "expired" and text == "已失效"
+    legacy.last_sync_at = "2026-12-30 00:50:00 +0800"
+    text, state = gd.link_expiry_state(legacy, now=now)
+    assert state == "valid" and text == "预计 01:20 失效"
+
+    assert gd.link_expiry_state(gd.GachaAccount(uid="100003"), now=now) == ("", "unknown")
+
+
+def test_sync_from_url_stores_link_created_time_and_roundtrips(tmp_path, monkeypatch):
+    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
+    monkeypatch.setattr(gd, "_post", lambda url, body, timeout=15.0: json.dumps({"code": 0, "data": []}))
+    store = gd.GachaStore(str(tmp_path))
+    created = 1_767_100_000.0
+    gd.sync_from_url(store, LINK, link_time=created)
+    loaded = store.load()
+    account = loaded.find("100001")
+    assert account is not None and account.link_created_at == created
+    raw = json.loads((tmp_path / "gacha-data.json").read_text(encoding="utf-8"))
+    assert raw["accounts"][0]["linkCreatedAt"] == created
+
+
+def test_account_tabs_fit_within_width():
+    from wuwa_switch.ui.gacha_dialog import _tab_rects
+    from wuwa_switch.ui.painter import BASE_W
+
+    for count in range(1, 6):
+        rects = _tab_rects(count)
+        assert len(rects) == count
+        assert rects[0].x() == 40 and rects[-1].right() <= BASE_W - 40 + 0.01
+        for left, right in zip(rects, rects[1:]):
+            assert left.right() < right.x()

@@ -23,6 +23,8 @@ BUNDLE_SCHEMA = "wuwa-switch-gacha-bundle"
 CN_API_URL = "https://gmserver-api.aki-game2.com/gacha/record/query"
 GLOBAL_API_URL = "https://gmserver-api.aki-game2.net/gacha/record/query"
 MAX_BACKUPS = 15
+# 抽卡记录链接从游戏内打开「唤取记录」起约 30 分钟内有效（官方未公开固定值，用于失效预估）
+LINK_VALID_SECONDS = 30 * 60
 
 API_NAMES = {
     1: "角色精准调谐", 2: "武器精准调谐", 3: "角色常驻调谐", 4: "武器常驻调谐",
@@ -110,6 +112,53 @@ def mask_uid(uid: str) -> str:
     return "***" + uid[-3:] if uid and len(uid) > 3 else (uid or "")
 
 
+_LOG_TS_PATTERN = re.compile(r"\[(\d{4})\.(\d{2})\.(\d{2})-(\d{2})\.(\d{2})\.(\d{2}):(\d{3})\]")
+
+
+def _log_link_time(text: str, pos: int) -> float:
+    """从日志中链接前最近的 `[YYYY.MM.DD-HH.MM.SS:mmm]` 时间戳解析链接生成时间。"""
+    window = (text or "")[max(0, pos - 4000):pos]
+    last = None
+    for last in _LOG_TS_PATTERN.finditer(window):
+        pass
+    if last is None:
+        return 0.0
+    year, month, day, hour, minute, second, millis = (int(g) for g in last.groups())
+    try:
+        return dt.datetime(year, month, day, hour, minute, second, millis * 1000).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _parse_sync_time(value: str) -> float:
+    text = (value or "").strip()
+    if not text:
+        return 0.0
+    for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S"):
+        try:
+            parsed = dt.datetime.strptime(text, fmt)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
+            return parsed.timestamp()
+        except ValueError:
+            continue
+    return 0.0
+
+
+def link_expiry_state(account: "GachaAccount", now: float | None = None) -> tuple[str, str]:
+    """估算当前账号抽卡链接的失效时间，返回 (文本, 状态: valid / expired / unknown)。"""
+    created = float(getattr(account, "link_created_at", 0.0) or 0.0)
+    if created <= 0:
+        created = _parse_sync_time(getattr(account, "last_sync_at", ""))
+    if created <= 0:
+        return "", "unknown"
+    expires = created + LINK_VALID_SECONDS
+    current = time.time() if now is None else float(now)
+    if current >= expires:
+        return "已失效", "expired"
+    return "预计 {} 失效".format(dt.datetime.fromtimestamp(expires).strftime("%H:%M")), "valid"
+
+
 def display_pool_name(pool_id: int) -> str:
     return DISPLAY_NAMES.get(pool_id, "未知卡池")
 
@@ -146,6 +195,7 @@ class GachaAccount:
     last_attempt_at: str = ""
     last_sync_status: str = ""
     last_error: str = ""
+    link_created_at: float = 0.0
 
 
 @dataclass
@@ -478,6 +528,7 @@ class GachaStore:
                 last_attempt_at=str(obj.get("lastAttemptAt") or ""),
                 last_sync_status=str(obj.get("lastSyncStatus") or ""),
                 last_error=str(obj.get("lastError") or ""),
+                link_created_at=float(obj.get("linkCreatedAt") or 0.0),
             )
             for row in obj.get("records") or []:
                 account.records.append(GachaRecord(
@@ -518,6 +569,7 @@ class GachaStore:
                 "lastAttemptAt": account.last_attempt_at or "",
                 "lastSyncStatus": account.last_sync_status or "",
                 "lastError": account.last_error or "",
+                "linkCreatedAt": float(account.link_created_at or 0.0),
                 "records": rows,
             })
         root = {
@@ -556,6 +608,7 @@ class GachaLink:
     card_pool_id: str
     language: str
     raw_url: str = ""
+    created_at: float = 0.0
 
     @property
     def region(self) -> str:
@@ -657,7 +710,8 @@ class SyncResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def sync_from_url(store: GachaStore, url_text: str, progress=None) -> SyncResult:
+def sync_from_url(store: GachaStore, url_text: str, progress=None,
+                  link_time: float = 0.0) -> SyncResult:
     link = parse_link(url_text)
     all_rows: list[GachaRecord] = []
     errors: list[str] = []
@@ -688,6 +742,7 @@ def sync_from_url(store: GachaStore, url_text: str, progress=None) -> SyncResult
     archive = store.load()
     account = archive.get_or_create(link.player_id)
     account.region = link.region
+    account.link_created_at = float(link_time or link.created_at or time.time())
     added = merge(account, all_rows)
     now = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
     account.last_attempt_at = now
@@ -728,6 +783,7 @@ def extract_log_links(text: str) -> list[GachaLink]:
             continue
         try:
             link = parse_link(candidate)
+            link.created_at = _log_link_time(text, match.start())
             result.append(link)
         except GachaException:
             continue
@@ -789,7 +845,7 @@ def sync_latest_from_logs(store: GachaStore, progress=None) -> SyncResult:
     failures: list[str] = []
     for _path, _mtime, _log_region, link in attempts:
         try:
-            return sync_from_url(store, link.raw_url, progress)
+            return sync_from_url(store, link.raw_url, progress, link_time=link.created_at)
         except GachaLinkExpired as exc:
             expired.append(exc.region)
         except GachaException as exc:
