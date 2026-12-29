@@ -937,9 +937,12 @@ def parse_import(json_text: str) -> list[tuple[str, str, list[GachaRecord]]]:
     if "uid" in root:
         uid = str(root["uid"] or "")
         _validate_uid(uid)
+        region = str(root.get("region") or "").strip()
+        if region not in ("cn", "global"):
+            region = region_from_uid(uid)
         rows = []
         for key, value in root.items():
-            if key.lower() == "uid":
+            if key.lower() in ("uid", "region"):
                 continue
             try:
                 pool = int(key)
@@ -949,7 +952,7 @@ def parse_import(json_text: str) -> list[tuple[str, str, list[GachaRecord]]]:
                 raise GachaException("原生导出中包含未知卡池键：" + key)
             for item in value or []:
                 rows.append(_record_from_dict(item, pool))
-        return [(uid, region_from_uid(uid), rows)]
+        return [(uid, region, rows)]
     raise GachaException("无法识别的 JSON 格式。支持本工具导出、wuwa-gacha-tool 原生格式 {uid,\"1\":[...]}、WaveTools {info:{uid},list:[...]}。")
 
 

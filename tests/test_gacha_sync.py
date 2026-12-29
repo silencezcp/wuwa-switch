@@ -151,93 +151,6 @@ def test_sync_latest_single_region_expired_names_it(tmp_path, monkeypatch):
     assert text.startswith("国服抽卡记录链接已失效") and "国际服" not in text
 
 
-GLOBAL_LINK = LINK.replace("player_id=100001", "player_id=500001")
-
-
-def test_link_expired_message_identifies_region(tmp_path, monkeypatch):
-    seen_urls = []
-
-    def fake_post(url, body, timeout=15.0):
-        seen_urls.append(url)
-        return json.dumps({"code": -1, "message": ""})
-
-    monkeypatch.setattr(gd, "_post", fake_post)
-    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
-    store = gd.GachaStore(str(tmp_path))
-
-    with pytest.raises(gd.GachaLinkExpired) as info:
-        gd.sync_from_url(store, LINK)
-    text = str(info.value)
-    assert text.startswith("国服抽卡记录链接已失效")
-    assert "***001" in text
-    assert info.value.region == "cn"
-
-    with pytest.raises(gd.GachaLinkExpired) as info2:
-        gd.sync_from_url(store, GLOBAL_LINK)
-    text2 = str(info2.value)
-    assert text2.startswith("国际服抽卡记录链接已失效")
-    assert info2.value.region == "global"
-    assert "aki-game2.com" in seen_urls[0] and "aki-game2.net" in seen_urls[1]
-
-
-def _candidates():
-    import datetime as dt
-
-    now = dt.datetime.now()
-    cn = gd.parse_link(LINK)
-    gl = gd.parse_link(GLOBAL_LINK)
-    return [
-        ("cn.log", now, "cn", cn),
-        ("global.log", now - dt.timedelta(minutes=5), "global", gl),
-    ]
-
-
-def test_sync_latest_falls_back_to_other_region_when_newest_expired(tmp_path, monkeypatch):
-    monkeypatch.setattr(gd, "scan_game_logs", _candidates)
-    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
-    tried = []
-
-    def fake_post(url, body, timeout=15.0):
-        tried.append((url, body.get("playerId")))
-        if body.get("playerId") == "100001":
-            return json.dumps({"code": -1, "message": ""})
-        return json.dumps({"code": 0, "data": [
-            {"cardPoolType": "角色活动唤取", "resourceId": 1304, "qualityLevel": 4,
-             "resourceType": "角色", "name": "今汐", "count": 1, "time": "2026-12-29 10:00:00"},
-        ]})
-
-    monkeypatch.setattr(gd, "_post", fake_post)
-    store = gd.GachaStore(str(tmp_path))
-    result = gd.sync_latest_from_logs(store)
-    assert result.region == "global" and result.uid == "500001"
-    assert tried[0][1] == "100001" and any(pid == "500001" for _url, pid in tried)
-
-
-def test_sync_latest_reports_both_regions_expired(tmp_path, monkeypatch):
-    monkeypatch.setattr(gd, "scan_game_logs", _candidates)
-    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
-    monkeypatch.setattr(gd, "_post", lambda url, body, timeout=15.0: json.dumps({"code": -1, "message": ""}))
-    store = gd.GachaStore(str(tmp_path))
-    with pytest.raises(gd.GachaException) as info:
-        gd.sync_latest_from_logs(store)
-    text = str(info.value)
-    assert "国服和国际服" in text and "均已失效" in text
-
-
-def test_sync_latest_single_region_expired_names_it(tmp_path, monkeypatch):
-    import datetime as dt
-
-    now = dt.datetime.now()
-    monkeypatch.setattr(gd, "scan_game_logs", lambda: [("cn.log", now, "cn", gd.parse_link(LINK))])
-    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
-    monkeypatch.setattr(gd, "_post", lambda url, body, timeout=15.0: json.dumps({"code": -1, "message": ""}))
-    store = gd.GachaStore(str(tmp_path))
-    with pytest.raises(gd.GachaException) as info:
-        gd.sync_latest_from_logs(store)
-    text = str(info.value)
-    assert text.startswith("国服抽卡记录链接已失效") and "国际服" not in text
-
-
 def test_extract_log_links_parses_creation_timestamp():
     import datetime as dt
 
@@ -300,63 +213,46 @@ def test_account_tabs_fit_within_width():
             assert left.right() < right.x()
 
 
-def test_extract_log_links_parses_creation_timestamp():
-    import datetime as dt
+def test_export_single_account_roundtrip_with_region(tmp_path):
+    archive = gd.GachaArchive()
+    account = archive.get_or_create("100123899")
+    account.region = "cn"
+    account.records.append(gd.GachaRecord(
+        pool_id="1", pool_name="角色活动唤取", resource_id=1304, quality=4,
+        resource_type="角色", name="今汐", count=1, time="2026-12-29 10:00:00"))
+    out = tmp_path / "wuwa-gacha-100123899.json"
+    assert gd.export_account(archive, "100123899", str(out)) == 1
+    raw = json.loads(out.read_text(encoding="utf-8"))
+    assert raw["region"] == "cn" and raw["1"][0]["name"] == "今汐"
 
-    log = (
-        "[2026.12.29-23.58.01:123][1][GameThread] nothing\n"
-        "[2026.12.30-00.46.09:057][754][GameThread] Display: OpenWebView [sdkJson: {\"url\":\""
-        + LINK + "\"}]\n"
-    )
-    links = gd.extract_log_links(log)
-    assert len(links) == 1
-    expected = dt.datetime(2026, 12, 30, 0, 46, 9, 57000).timestamp()
-    assert abs(links[0].created_at - expected) < 0.01
-    assert gd.extract_log_links("no timestamp " + LINK)[0].created_at == 0.0
+    parsed = gd.parse_import(out.read_text(encoding="utf-8"))
+    assert len(parsed) == 1
+    uid, region, rows = parsed[0]
+    assert uid == "100123899" and region == "cn"
+    assert len(rows) == 1 and rows[0].name == "今汐" and rows[0].pool_id == "1"
 
-
-def test_link_expiry_state_valid_expired_and_fallback():
-    import datetime as dt
-
-    now = dt.datetime(2026, 12, 30, 1, 0, 0).timestamp()
-    account = gd.GachaAccount(uid="100001", link_created_at=now - 600)
-    text, state = gd.link_expiry_state(account, now=now)
-    assert state == "valid" and text == "预计 01:20 失效"
-
-    account.link_created_at = now - 31 * 60
-    text, state = gd.link_expiry_state(account, now=now)
-    assert state == "expired" and text == "已失效"
-
-    legacy = gd.GachaAccount(uid="100002", last_sync_at="2026-12-30 00:20:00 +0800")
-    text, state = gd.link_expiry_state(legacy, now=now)
-    assert state == "expired" and text == "已失效"
-    legacy.last_sync_at = "2026-12-30 00:50:00 +0800"
-    text, state = gd.link_expiry_state(legacy, now=now)
-    assert state == "valid" and text == "预计 01:20 失效"
-
-    assert gd.link_expiry_state(gd.GachaAccount(uid="100003"), now=now) == ("", "unknown")
+    store = gd.GachaStore(str(tmp_path / "store"))
+    received, added, accounts = gd.import_json(store, out.read_text(encoding="utf-8"))
+    assert (received, added, accounts) == (1, 1, ["100123899"])
+    loaded = store.load().find("100123899")
+    assert loaded is not None and loaded.region == "cn" and len(loaded.records) == 1
 
 
-def test_sync_from_url_stores_link_created_time_and_roundtrips(tmp_path, monkeypatch):
-    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
-    monkeypatch.setattr(gd, "_post", lambda url, body, timeout=15.0: json.dumps({"code": 0, "data": []}))
-    store = gd.GachaStore(str(tmp_path))
-    created = 1_767_100_000.0
-    gd.sync_from_url(store, LINK, link_time=created)
-    loaded = store.load()
-    account = loaded.find("100001")
-    assert account is not None and account.link_created_at == created
-    raw = json.loads((tmp_path / "gacha-data.json").read_text(encoding="utf-8"))
-    assert raw["accounts"][0]["linkCreatedAt"] == created
+def test_parse_import_native_tolerates_region_and_derives_when_missing():
+    payload = {"uid": "500123336", "region": "global", "1": [
+        {"cardPoolType": "角色活动唤取", "resourceId": 1304, "qualityLevel": 4,
+         "resourceType": "角色", "name": "今汐", "count": 1, "time": "2026-12-29 10:00:00"},
+    ]}
+    parsed = gd.parse_import(json.dumps(payload))
+    assert len(parsed) == 1
+    uid, region, rows = parsed[0]
+    assert uid == "500123336" and region == "global" and len(rows) == 1
 
+    legacy = {"uid": "500123336", "1": payload["1"]}
+    uid2, region2, rows2 = gd.parse_import(json.dumps(legacy))[0]
+    assert region2 == "global" and len(rows2) == 1
 
-def test_account_tabs_fit_within_width():
-    from wuwa_switch.ui.gacha_dialog import _tab_rects
-    from wuwa_switch.ui.painter import BASE_W
-
-    for count in range(1, 6):
-        rects = _tab_rects(count)
-        assert len(rects) == count
-        assert rects[0].x() == 40 and rects[-1].right() <= BASE_W - 40 + 0.01
-        for left, right in zip(rects, rects[1:]):
-            assert left.right() < right.x()
+    bad = {"uid": "500123336", "foo": []}
+    with pytest.raises(gd.GachaException) as info:
+        gd.parse_import(json.dumps(bad))
+    assert "未知卡池键：foo" in str(info.value)
