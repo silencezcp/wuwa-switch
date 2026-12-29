@@ -60,6 +60,7 @@ class GachaApiException(GachaException):
     def __init__(self, code: int, message: str):
         super().__init__(message)
         self.code = code
+        self.message = message
 
 
 def _name_key(name: str) -> str:
@@ -664,8 +665,8 @@ def sync_from_url(store: GachaStore, url_text: str, progress=None) -> SyncResult
             all_rows.extend(parse_api_response(raw, pool))
         except GachaApiException as exc:
             if exc.code == -1:
-                raise GachaException(exc.message) from exc
-            errors.append("{}：{}".format(display_pool_name(pool), exc.message))
+                raise GachaException(str(exc)) from exc
+            errors.append("{}：{}".format(display_pool_name(pool), exc))
         except GachaException as exc:
             errors.append("{}：{}".format(display_pool_name(pool), exc))
         if pool < 13:
