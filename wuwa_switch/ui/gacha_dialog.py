@@ -280,18 +280,27 @@ class GachaDialog(QDialog):
             self._worker = None
             self.reload_archive()
             if isinstance(result, gd.SyncResult):
+                region_label = gd.region_name(result.region)
                 self._status_message = (
-                    "同步完成：UID {} 收到 {} 条，新增 {} 条，现有 {} 条{}。"
-                ).format(gd.mask_uid(result.uid), result.received, result.added, result.total,
+                    "同步完成（{} · UID {}）：收到 {} 条，新增 {} 条，现有 {} 条{}。"
+                ).format(region_label, gd.mask_uid(result.uid), result.received, result.added, result.total,
                          "（部分卡池失败）" if result.partial else "")
                 self._status_error = result.partial
                 if result.partial:
-                    md.warning(self, "同步未完成", "\n".join(result.warnings[:6]))
-                self._maybe_auto_sync(result.added)
+                    md.warning(self, "同步未完成（{}）".format(region_label), "\n".join(result.warnings[:6]))
+                self._maybe_auto_sync(result.added, result.region)
             elif isinstance(result, tuple) and len(result) == 3 and isinstance(result[0], int):
                 received, added, accounts = result
-                self._status_message = "导入完成：读取 {} 条，新增 {} 条，涉及 {} 个账号。".format(
-                    received, added, len(accounts))
+                regions: list[str] = []
+                for uid in accounts:
+                    account = self._archive.find(uid)
+                    region = account.region if account is not None else gd.region_from_uid(uid)
+                    label = gd.region_name(region)
+                    if label not in regions:
+                        regions.append(label)
+                server_text = "、".join(regions) or "未知区服"
+                self._status_message = "导入完成（{}）：读取 {} 条，新增 {} 条，涉及 {} 个账号。".format(
+                    server_text, received, added, len(accounts))
             elif hasattr(result, "success") and hasattr(result, "message"):
                 self._status_message = result.message or "云同步完成。"
                 self._status_error = not result.success
@@ -310,7 +319,7 @@ class GachaDialog(QDialog):
         self._worker.failed.connect(on_fail)
         self._worker.start()
 
-    def _maybe_auto_sync(self, new_records: int) -> None:
+    def _maybe_auto_sync(self, new_records: int, region: str = "") -> None:
         try:
             from ..webdav import WebDavSettings, WebDavSync, load_settings
         except ImportError:
@@ -318,9 +327,14 @@ class GachaDialog(QDialog):
         settings = load_settings(self._store.root_dir)
         if not settings.should_auto_sync(new_records) or not settings.password:
             return
+        label = gd.region_name(region) if region in ("cn", "global") else ""
+        title = "抽卡云同步（{}）".format(label) if label else "抽卡云同步"
+        message = (
+            "本次{}新增 {} 条抽卡记录，是否立即同步到 WebDAV？".format(label, new_records)
+            if label else "本次新增 {} 条抽卡记录，是否立即同步到 WebDAV？".format(new_records)
+        )
         if not md.confirm(
-            self, "抽卡云同步",
-            "本次新增 {} 条抽卡记录，是否立即同步到 WebDAV？".format(new_records),
+            self, title, message,
             ok_text="立即同步", cancel_text="暂不同步",
         ):
             return
@@ -329,7 +343,7 @@ class GachaDialog(QDialog):
     def _execute_action(self, index: int) -> None:
         action = ACTION_IDS[index]
         if action == "scan-log":
-            self._status_message = "正在读取并解密游戏日志…"
+            self._status_message = "正在读取并解密游戏日志（国服 / 国际服）…"
             self.update()
             self._run_async(gd.sync_latest_from_logs, self._store)
         elif action == "sync-link":
@@ -337,7 +351,12 @@ class GachaDialog(QDialog):
                 self, "粘贴链接同步", "请粘贴游戏内「唤取 → 唤取记录」页面的完整链接：",
                 placeholder="https://...")
             if ok and url.strip():
-                self._status_message = "正在从官方接口同步卡池…"
+                try:
+                    parsed_link = gd.parse_link(url.strip())
+                    start_label = "正在从{}官方接口同步卡池…".format(gd.region_name(parsed_link.region))
+                except gd.GachaException:
+                    start_label = "正在解析抽卡链接并同步卡池…"
+                self._status_message = start_label
                 self.update()
                 self._run_async(gd.sync_from_url, self._store, url.strip())
         elif action == "import":
@@ -359,7 +378,9 @@ class GachaDialog(QDialog):
             if path:
                 try:
                     n = gd.export_account(self._archive, account.uid, path)
-                    self._status_message = "已导出 UID {} 的 {} 条抽卡记录。".format(gd.mask_uid(account.uid), n)
+                    self._status_message = "已导出{}（UID {}）的 {} 条抽卡记录。".format(
+                        gd.region_name(account.region or gd.region_from_uid(account.uid)),
+                        gd.mask_uid(account.uid), n)
                     self.update()
                 except gd.GachaException as exc:
                     md.warning(self, "导出失败", str(exc))
@@ -368,7 +389,12 @@ class GachaDialog(QDialog):
             if path:
                 try:
                     n = gd.export_all(self._archive, path)
-                    self._status_message = "已导出全部 {} 条抽卡记录。".format(n)
+                    counts = {"国服": 0, "国际服": 0}
+                    for item in self._archive.accounts:
+                        counts[gd.region_name(item.region or gd.region_from_uid(item.uid))] += len(item.records)
+                    parts = ["{} {} 条".format(name, counts[name]) for name in ("国服", "国际服") if counts[name]]
+                    suffix = "（{}）".format("、".join(parts)) if parts else ""
+                    self._status_message = "已导出全部 {} 条抽卡记录{}。".format(n, suffix)
                     self.update()
                 except gd.GachaException as exc:
                     md.warning(self, "导出失败", str(exc))

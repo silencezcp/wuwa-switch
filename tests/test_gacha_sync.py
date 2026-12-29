@@ -256,3 +256,59 @@ def test_parse_import_native_tolerates_region_and_derives_when_missing():
     with pytest.raises(gd.GachaException) as info:
         gd.parse_import(json.dumps(bad))
     assert "未知卡池键：foo" in str(info.value)
+
+
+def test_sync_warnings_and_all_fail_messages_include_region(tmp_path, monkeypatch):
+    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
+    store = gd.GachaStore(str(tmp_path))
+
+    def partial_post(url, body, timeout=15.0):
+        if body.get("cardPoolType") == "1":
+            return json.dumps({"code": 0, "data": [
+                {"cardPoolType": "角色活动唤取", "resourceId": 1304, "qualityLevel": 4,
+                 "resourceType": "角色", "name": "今汐", "count": 1, "time": "2026-12-29 10:00:00"},
+            ]})
+        return json.dumps({"code": 500, "message": "服务繁忙"})
+
+    monkeypatch.setattr(gd, "_post", partial_post)
+    result = gd.sync_from_url(store, GLOBAL_LINK)
+    assert result.region == "global" and result.partial
+    assert all(w.startswith("国际服 · ") for w in result.warnings)
+    assert any(w.startswith("国际服 · 武器活动唤取：") and "服务繁忙" in w for w in result.warnings)
+    saved = store.load().find("500001")
+    assert saved is not None and saved.last_error.startswith("国际服 · ")
+
+    monkeypatch.setattr(gd, "_post", lambda url, body, timeout=15.0: json.dumps({"code": 500, "message": "服务繁忙"}))
+    with pytest.raises(gd.GachaException) as info:
+        gd.sync_from_url(store, LINK)
+    text = str(info.value)
+    assert text.startswith("国服抽卡记录同步失败：未能获取任何抽卡记录。")
+    assert "国服 · 角色活动唤取：" in text and "服务繁忙" in text
+
+
+def test_sync_warnings_and_all_fail_messages_include_region(tmp_path, monkeypatch):
+    monkeypatch.setattr(gd.time, "sleep", lambda _v: None)
+    store = gd.GachaStore(str(tmp_path))
+
+    def partial_post(url, body, timeout=15.0):
+        if body.get("cardPoolType") == "1":
+            return json.dumps({"code": 0, "data": [
+                {"cardPoolType": "角色活动唤取", "resourceId": 1304, "qualityLevel": 4,
+                 "resourceType": "角色", "name": "今汐", "count": 1, "time": "2026-12-29 10:00:00"},
+            ]})
+        return json.dumps({"code": 500, "message": "服务繁忙"})
+
+    monkeypatch.setattr(gd, "_post", partial_post)
+    result = gd.sync_from_url(store, GLOBAL_LINK)
+    assert result.region == "global" and result.partial
+    assert all(w.startswith("国际服 · ") for w in result.warnings)
+    assert any(w.startswith("国际服 · 武器活动唤取：") and "服务繁忙" in w for w in result.warnings)
+    saved = store.load().find("500001")
+    assert saved is not None and saved.last_error.startswith("国际服 · ")
+
+    monkeypatch.setattr(gd, "_post", lambda url, body, timeout=15.0: json.dumps({"code": 500, "message": "服务繁忙"}))
+    with pytest.raises(gd.GachaException) as info:
+        gd.sync_from_url(store, LINK)
+    text = str(info.value)
+    assert text.startswith("国服抽卡记录同步失败：未能获取任何抽卡记录。")
+    assert "国服 · 角色活动唤取：" in text and "服务繁忙" in text

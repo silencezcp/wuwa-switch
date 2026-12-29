@@ -732,13 +732,14 @@ def sync_from_url(store: GachaStore, url_text: str, progress=None,
         except GachaApiException as exc:
             if exc.code == -1:
                 raise GachaLinkExpired(link.region, link.player_id) from exc
-            errors.append("{}：{}".format(display_pool_name(pool), exc))
+            errors.append("{} · {}：{}".format(region_name(link.region), display_pool_name(pool), exc))
         except GachaException as exc:
-            errors.append("{}：{}".format(display_pool_name(pool), exc))
+            errors.append("{} · {}：{}".format(region_name(link.region), display_pool_name(pool), exc))
         if pool < 13:
             time.sleep(0.07)
     if not all_rows and errors:
-        raise GachaException("未能获取任何抽卡记录。\n" + errors[0])
+        raise GachaException("{}抽卡记录同步失败：未能获取任何抽卡记录。\n{}".format(
+            region_name(link.region), errors[0]))
     archive = store.load()
     account = archive.get_or_create(link.player_id)
     account.region = link.region
