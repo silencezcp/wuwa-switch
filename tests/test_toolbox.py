@@ -119,9 +119,15 @@ def test_kujiequ_client_flow_and_report_format(monkeypatch):
 
     def fake_post(url, headers, body_pairs, timeout=20.0):
         seen[url] = (dict(headers), list(body_pairs))
-        if url.endswith("/aki/roleBox/requestToken"):
+        if "/aki/roleBox/requestToken" in url:
+            from urllib.parse import parse_qs, urlsplit
+
+            query = parse_qs(urlsplit(url).query)
+            assert query["roleId"] == ["r1"] and query["userId"] == ["42"]
             assert headers.get("token") == "tok"
-            assert "b-at" not in headers
+            assert headers.get("source") == "android"
+            assert headers.get("B-At") == ""
+            assert list(body_pairs) == []
             return {"code": 200, "data": json.dumps({"accessToken": "AT-1"})}
         assert headers.get("b-at") == "AT-1"
         if url.endswith("/refreshData"):
@@ -221,6 +227,9 @@ def test_toolbox_dialog_constructs_offscreen(tmp_path, monkeypatch):
     try:
         assert len(dialog._cards) == 9
         assert dialog.body_stack.currentIndex() == 0
+        from wuwa_switch.ui.painter import BASE_H, BASE_W
+
+        assert dialog.width() == int(BASE_W) and dialog.height() == int(BASE_H)
         dialog.show()
         QApplication.processEvents()
         for key in list(dialog._cards):
@@ -418,3 +427,49 @@ def test_browser_application_dir_versioned_lookup(tmp_path):
     (chrome_app / "chrome.exe").write_bytes(b"chrome")
     assert toolbox._browser_in_application_dir(str(chrome_app), "chrome.exe") == str(chrome_app / "chrome.exe")
     assert toolbox._browser_in_application_dir(str(tmp_path / "missing"), "chrome.exe") is None
+
+
+def test_parse_login_payload_and_app_login(monkeypatch):
+    from wuwa_switch import toolbox
+
+    assert toolbox.parse_kuro_login_payload("mobile=13800138000&code=123456") == ("13800138000", "123456")
+    assert toolbox.parse_kuro_login_payload('{"mobile":"13800138000","code":"654321"}') == ("13800138000", "654321")
+    assert toolbox.parse_kuro_login_payload("mobile=123&code=1") is None
+    assert toolbox.parse_kuro_login_payload("") is None
+
+    seen = {}
+
+    def fake_post(url, headers, body_pairs, timeout=20.0):
+        seen["url"] = url
+        seen["headers"] = dict(headers)
+        seen["body"] = dict(body_pairs)
+        return {"code": 200, "data": {"token": "tok-app", "userId": 9}}
+
+    monkeypatch.setattr(toolbox, "_post_json", fake_post)
+    result = toolbox.kuro_app_login_sms("13800138000", "123456")
+    assert result["token"] == "tok-app" and result["userId"] == "9" and result["deviceId"]
+    assert seen["url"].endswith("/user/sdkLogin")
+    assert seen["headers"]["source"] == "android"
+    assert seen["headers"]["devCode"] == result["deviceId"]
+    assert seen["body"]["mobile"] == "13800138000" and seen["body"]["code"] == "123456"
+    assert seen["body"]["devCode"] == result["deviceId"]
+    with pytest.raises(toolbox.KuroException):
+        toolbox.kuro_app_login_sms("123", "123456")
+    with pytest.raises(toolbox.KuroException):
+        toolbox.kuro_app_login_sms("13800138000", "abc")
+
+
+def test_request_access_rejects_old_h5_token(monkeypatch):
+    from wuwa_switch import toolbox
+
+    def fake_post(url, headers, body_pairs, timeout=20.0):
+        raise AssertionError("不应发起请求")
+
+    monkeypatch.setattr(toolbox, "_post_json", fake_post)
+    client = toolbox.KujiequClient(
+        {"token": "tok", "deviceId": "did", "source": "h5", "userId": "42"},
+        {"roleId": "r1", "userId": "42"},
+    )
+    with pytest.raises(toolbox.KuroException) as info:
+        client.request_access()
+    assert "网页验证码登录" in str(info.value)

@@ -266,7 +266,7 @@ class ToolboxDialog(QDialog):
         self.setWindowTitle("鸣潮 · 工具箱")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedSize(1200, 750)
+        self.setFixedSize(1280, 760)
         self.setStyleSheet(_QSS)
         self.setFont(QFont("Microsoft YaHei UI", 10))
         self._manager = manager
@@ -1004,7 +1004,7 @@ class ToolboxDialog(QDialog):
         layout.setSpacing(10)
         card, box = self._card()
         box.addWidget(self._section("库街区账号（国服 · 手机验证码登录）"))
-        box.addWidget(self._caption("使用库街区官方手机验证码登录，无需填写 token；点击「网页验证码登录」会打开官方网页登录窗口，完成人机验证与短信验证码登录后自动保存登录态。登录态仅保存在本机，不保存手机号、验证码或密码。库街区为单设备登录，登录后手机 App 可能需要重新登录。"))
+        box.addWidget(self._caption("使用库街区官方手机验证码登录，无需填写 token；点击「网页验证码登录」会打开官方网页登录窗口，完成人机验证与短信验证码登录后自动保存可访问角色/深塔的完整登录态。登录态仅保存在本机，不保存手机号、验证码或密码。库街区为单设备登录，登录后手机 App 可能需要重新登录。"))
         row = QHBoxLayout()
         self.label_edit = QLineEdit()
         self.label_edit.setPlaceholderText("备注（可选，例如 主号）")
@@ -1061,7 +1061,7 @@ class ToolboxDialog(QDialog):
         page.on_show = self._reload_accounts_table
         return page
 
-    _SOURCE_LABELS = {"android": "短信登录", "h5": "网页登录"}
+    _SOURCE_LABELS = {"android": "APP 登录态", "h5": "网页登录"}
 
     def _reload_accounts_table(self) -> None:
         self.store = KuroStore(self.app_root)
@@ -1102,7 +1102,11 @@ class ToolboxDialog(QDialog):
             auth = kuro_web_login()
             store = KuroStore(self.app_root)
             return kuro_login_complete(
-                store, auth["token"], source="h5", device_id=auth.get("deviceId") or "", label=label
+                store,
+                auth["token"],
+                source=auth.get("source") or "android",
+                device_id=auth.get("deviceId") or "",
+                label=label,
             )
 
         def done(account):

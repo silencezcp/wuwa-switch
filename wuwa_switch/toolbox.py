@@ -14,6 +14,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -34,6 +35,8 @@ KURO_ACCOUNTS_FILE = "kuro-accounts.json"
 KURO_BASE = "https://api.kurobbs.com"
 KURO_WEB_LOGIN_URL = "https://www.kurobbs.com/mc"
 PARAM_SERVER_ID = "76402e5b20be2c39f095a152090afddc"
+KURO_MOBILE_RE = re.compile(r"^1[3-9]\d{9}$")
+KURO_CODE_RE = re.compile(r"^\d{4,8}$")
 WEBVIEW_UA = (
     "Mozilla/5.0 (Linux; Android 9; 2509FPN0BC Build/PQ3B.190801.07131748; wv) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 "
@@ -500,6 +503,72 @@ def kuro_fetch_roles(account: dict) -> list[dict]:
     return roles
 
 
+def _app_login_headers(device_id: str) -> dict:
+    """换取库街区 App（android）登录态所用的请求头。"""
+    return {
+        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+        "osVersion": "Android",
+        "devCode": device_id,
+        "distinct_id": uuid.uuid4().hex,
+        "countryCode": "CN",
+        "model": "23127PN0CC",
+        "source": "android",
+        "lang": "zh-Hans",
+        "version": "3.1.2",
+        "versionCode": "30102",
+        "channelId": "2",
+        "User-Agent": "okhttp/3.11.0",
+    }
+
+
+def kuro_app_login_sms(mobile: str, code: str) -> dict:
+    """用手机验证码向库街区换取 App（android）登录态，可访问角色数据/深塔/签到。"""
+    mobile = (mobile or "").strip()
+    code = (code or "").strip()
+    if not KURO_MOBILE_RE.match(mobile):
+        raise KuroException("请输入正确的 11 位手机号")
+    if not KURO_CODE_RE.match(code):
+        raise KuroException("请输入短信里的数字验证码")
+    device_id = uuid.uuid4().hex
+    env = _post_json(
+        KURO_BASE + "/user/sdkLogin",
+        _app_login_headers(device_id),
+        [("mobile", mobile), ("code", code), ("devCode", device_id), ("gameList", "")],
+    )
+    if str(env.get("code")) != "200":
+        raise KuroException(str(env.get("msg") or "换取 App 登录态失败（code={}）".format(env.get("code"))))
+    data = env.get("data") if isinstance(env.get("data"), dict) else {}
+    token = str(data.get("token") or data.get("accessToken") or env.get("token") or "")
+    if not token:
+        raise KuroException("库街区未返回 App 登录态，请重试")
+    return {"token": token, "userId": str(data.get("userId") or ""), "deviceId": device_id}
+
+
+def parse_kuro_login_payload(text: str) -> tuple[str, str] | None:
+    """解析库街区官方网页登录提交的 mobile / code（支持表单与 JSON）。"""
+    text = (text or "").strip()
+    if not text:
+        return None
+    mobile = code = ""
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            mobile = str(data.get("mobile") or data.get("phone") or "")
+            code = str(data.get("code") or data.get("verifyCode") or "")
+    else:
+        values = urllib.parse.parse_qs(text, keep_blank_values=True)
+        mobile = (values.get("mobile") or values.get("phone") or [""])[0]
+        code = (values.get("code") or values.get("verifyCode") or [""])[0]
+    mobile = mobile.strip()
+    code = code.strip()
+    if KURO_MOBILE_RE.match(mobile) and KURO_CODE_RE.match(code):
+        return mobile, code
+    return None
+
+
 def kuro_login_complete(store: KuroStore, token: str, source: str = "android",
                         device_id: str = "", label: str = "") -> dict:
     """登录拿到 token 后校验角色并写入本机账号列表（同账号重复登录会更新原记录）。"""
@@ -694,6 +763,7 @@ class _CdpWebSocket:
             raise KuroException("无法连接登录窗口调试通道")
         self._buf = rest
         self._next_id = 0
+        self.events: list[dict] = []
 
     def close(self) -> None:
         try:
@@ -761,6 +831,10 @@ class _CdpWebSocket:
             except socket.timeout as exc:
                 raise KuroException("登录窗口响应超时") from exc
             if message.get("id") != message_id:
+                if "method" in message:
+                    self.events.append(message)
+                    if len(self.events) > 200:
+                        del self.events[:100]
                 continue
             if message.get("error"):
                 raise KuroException("登录窗口通信失败：" + str(message["error"].get("message") or message["error"]))
@@ -810,11 +884,28 @@ def _kill_edge_profile(profile_dir: str, pid: int) -> None:
         pass
 
 
+def _paused_request_post_data(request: dict) -> str:
+    data = request.get("postData")
+    if data:
+        return str(data)
+    raw = bytearray()
+    for entry in request.get("postDataEntries") or []:
+        encoded = entry.get("bytes") if isinstance(entry, dict) else None
+        if not encoded:
+            continue
+        try:
+            raw += base64.b64decode(encoded)
+        except Exception:
+            pass
+    return raw.decode("utf-8", "replace")
+
+
 def kuro_web_login(timeout: float = 300.0, poll_interval: float = 0.7,
                    cancel_event: threading.Event | None = None) -> dict:
-    """打开库街区官方网页（Edge / Chrome 应用窗口），由用户完成手机验证码登录，自动读取登录态。
+    """打开库街区官方网页（Edge / Chrome 应用窗口），由用户完成手机验证码登录。
 
-    返回 {"token", "userId", "deviceId"}；token 来源为 h5，后续请求需带 source=h5。
+    官方网页登录提交时会被拦截，改用同一手机验证码向库街区换取 App（android）登录态，
+    以便角色数据 / 深塔 / 签到都能访问。返回 {"token", "userId", "deviceId"}。
     """
     browser = find_login_browser()
     if not browser:
@@ -863,10 +954,49 @@ def kuro_web_login(timeout: float = 300.0, poll_interval: float = 0.7,
         if target is None:
             raise KuroException("未能打开库街区官方登录页")
         ws = _CdpWebSocket(target["webSocketDebuggerUrl"])
+        try:
+            ws.call("Fetch.enable", {
+                "patterns": [{"urlPattern": "*api.kurobbs.com/user/sdkLogin*", "requestStage": "Request"}]
+            })
+        except KuroException:
+            pass
+        last_app_error = ""
         while time.monotonic() < deadline:
             if cancel_event is not None and cancel_event.is_set():
                 raise KuroException("已取消登录")
             try:
+                # 先处理被拦截的官方网页登录请求：用同一手机验证码换 App 登录态
+                while ws.events:
+                    event = ws.events.pop(0)
+                    if event.get("method") != "Fetch.requestPaused":
+                        continue
+                    params = event.get("params") or {}
+                    request = params.get("request") or {}
+                    request_id = params.get("requestId")
+                    url = str(request.get("url") or "")
+                    method = str(request.get("method") or "").upper()
+                    if "/user/sdkLogin" in url and method == "POST":
+                        payload = parse_kuro_login_payload(_paused_request_post_data(request))
+                        if payload is not None:
+                            try:
+                                auth = kuro_app_login_sms(payload[0], payload[1])
+                            except KuroException as exc:
+                                last_app_error = str(exc)
+                                # 换取失败时放行给官方页面处理（例如提示验证码错误），继续等待
+                                try:
+                                    ws.call("Fetch.continueRequest", {"requestId": request_id})
+                                except KuroException:
+                                    pass
+                                continue
+                            try:
+                                ws.call("Fetch.failRequest", {"requestId": request_id, "errorReason": "Aborted"})
+                            except KuroException:
+                                pass
+                            return auth
+                    try:
+                        ws.call("Fetch.continueRequest", {"requestId": request_id})
+                    except KuroException:
+                        pass
                 raw_state = ws.evaluate(_JS_LOGIN_STATE)
                 if raw_state:
                     try:
@@ -876,10 +1006,12 @@ def kuro_web_login(timeout: float = 300.0, poll_interval: float = 0.7,
                     if isinstance(state, dict):
                         auth = extract_kuro_web_auth(state.get("t") or "", state.get("a") or "", state.get("d") or "")
                         if auth is not None:
+                            if last_app_error:
+                                raise KuroException("未能获取 App 登录态：" + last_app_error)
                             return auth
                 ws.evaluate(_JS_OPEN_LOGIN)
             except KuroException as exc:
-                if "登录窗口已关闭" in str(exc):
+                if "登录窗口已关闭" in str(exc) or "未能获取 App" in str(exc):
                     raise
                 raise KuroException("官方登录页连接中断，请重试") from exc
             time.sleep(poll_interval)
@@ -918,6 +1050,10 @@ class KujiequClient:
             "source": self.account.get("source") or "android",
             "token": self.account.get("token") or "",
             "Connection": "keep-alive",
+            "B-At": "",
+            "User-Agent": WEBVIEW_UA,
+            "Origin": "https://web-static.kurobbs.com",
+            "X-Requested-With": "com.kurogame.kjq",
         }
 
     def _web_headers(self) -> dict:
@@ -933,15 +1069,23 @@ class KujiequClient:
         }
 
     def request_access(self) -> str:
-        env = _post_json(
-            KURO_BASE + "/aki/roleBox/requestToken",
-            self._token_headers(),
-            [("roleId", self.role_id), ("serverId", PARAM_SERVER_ID), ("userId", self.user_id)],
-        )
+        if (self.account.get("source") or "android") != "android":
+            raise KuroException("当前账号是旧版网页登录态，无法读取角色与深塔数据，请在「库街区签到」重新点击「网页验证码登录」")
+        query = urllib.parse.urlencode({
+            "serverId": PARAM_SERVER_ID,
+            "roleId": self.role_id,
+            "userId": self.user_id,
+        })
+        env = _post_json(KURO_BASE + "/aki/roleBox/requestToken?" + query, self._token_headers(), [])
+        code = env.get("code")
+        if str(code) == "10901":
+            raise KuroException("当前登录态无法访问角色与深塔数据，请在「库街区签到」重新点击「网页验证码登录」")
+        if str(code) == "220":
+            raise KuroException("库街区登录态已过期，请在「库街区签到」重新点击「网页验证码登录」")
         data = _unwrap_json(env.get("data"))
         token = str(data.get("accessToken") or "") if isinstance(data, dict) else ""
         if not token:
-            raise KuroException("换取数据中心令牌失败：{}（code={}）".format(env.get("msg") or "", env.get("code")))
+            raise KuroException("换取数据中心令牌失败：{}（code={}）".format(env.get("msg") or "", code))
         self.access_token = token
         return token
 
