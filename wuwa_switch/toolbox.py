@@ -14,7 +14,6 @@ import hashlib
 import http.client
 import json
 import os
-import re
 import shutil
 import socket
 import struct
@@ -35,8 +34,6 @@ KURO_ACCOUNTS_FILE = "kuro-accounts.json"
 KURO_BASE = "https://api.kurobbs.com"
 KURO_WEB_LOGIN_URL = "https://www.kurobbs.com/mc"
 PARAM_SERVER_ID = "76402e5b20be2c39f095a152090afddc"
-KURO_MOBILE_RE = re.compile(r"^1[3-9]\d{9}$")
-KURO_CODE_RE = re.compile(r"^\d{4,8}$")
 WEBVIEW_UA = (
     "Mozilla/5.0 (Linux; Android 9; 2509FPN0BC Build/PQ3B.190801.07131748; wv) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 "
@@ -54,10 +51,6 @@ class ToolboxException(Exception):
 
 class KuroException(ToolboxException):
     pass
-
-
-class KuroCaptchaRequired(KuroException):
-    """短信登录触发库街区官方人机验证时抛出，可改用网页验证码登录。"""
 
 
 def default_app_root() -> str:
@@ -505,83 +498,6 @@ def kuro_fetch_roles(account: dict) -> list[dict]:
     if not roles:
         raise KuroException("该 token 下没有找到鸣潮角色")
     return roles
-
-
-def _login_headers(device_id: str) -> dict:
-    """发码 / 短信登录共用的 Android 客户端风格请求头。"""
-    return {
-        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-        "osVersion": "Android",
-        "devCode": device_id,
-        "distinct_id": uuid.uuid4().hex,
-        "countryCode": "CN",
-        "model": "23127PN0CC",
-        "source": "android",
-        "lang": "zh-Hans",
-        "version": "3.1.2",
-        "versionCode": "30102",
-        "channelId": "2",
-        "User-Agent": "okhttp/3.11.0",
-    }
-
-
-def _validate_mobile(mobile: str) -> str:
-    mobile = (mobile or "").strip()
-    if not KURO_MOBILE_RE.match(mobile):
-        raise KuroException("请输入正确的 11 位手机号")
-    return mobile
-
-
-def kuro_send_sms_code(mobile: str, device_id: str) -> str:
-    """向手机号发送库街区官方登录验证码；触发人机验证时抛出 KuroCaptchaRequired。"""
-    mobile = _validate_mobile(mobile)
-    device_id = (device_id or "").strip() or uuid.uuid4().hex
-    try:
-        env = _post_json(
-            KURO_BASE + "/user/getSmsCode",
-            _login_headers(device_id),
-            [("mobile", mobile)],
-        )
-    except KuroException as exc:
-        text = str(exc)
-        if "极验" in text or "风控" in text or "人机" in text:
-            raise KuroCaptchaRequired("官方要求完成人机验证，请改用网页验证码登录") from exc
-        raise
-    data = env.get("data") if isinstance(env.get("data"), dict) else {}
-    if str(env.get("code")) == "200" and data.get("geeTest"):
-        raise KuroCaptchaRequired("官方要求完成人机验证，请改用网页验证码登录")
-    if str(env.get("code")) != "200":
-        message = str(env.get("msg") or "发送验证码失败（code={}）".format(env.get("code")))
-        if any(word in message for word in ("人机", "极验", "风控")):
-            raise KuroCaptchaRequired(message)
-        raise KuroException("发送验证码失败：" + message)
-    return str(env.get("msg") or "验证码已发送")
-
-
-def kuro_login_sms(mobile: str, code: str, device_id: str) -> dict:
-    """手机号 + 短信验证码换取登录态（android 来源）。"""
-    mobile = _validate_mobile(mobile)
-    code = (code or "").strip()
-    if not KURO_CODE_RE.match(code):
-        raise KuroException("请输入短信里的数字验证码")
-    device_id = (device_id or "").strip() or uuid.uuid4().hex
-    try:
-        env = _post_json(
-            KURO_BASE + "/user/sdkLogin",
-            _login_headers(device_id),
-            [("mobile", mobile), ("code", code), ("devCode", device_id), ("gameList", "")],
-        )
-    except KuroException as exc:
-        if "极验" in str(exc) or "风控" in str(exc):
-            raise KuroCaptchaRequired("官方要求完成人机验证，请改用网页验证码登录") from exc
-        raise
-    if str(env.get("code")) != "200":
-        raise KuroException("登录失败：" + str(env.get("msg") or "验证码错误或已过期（code={}）".format(env.get("code"))))
-    data = env.get("data") if isinstance(env.get("data"), dict) else {}
-    token = str(data.get("token") or data.get("accessToken") or env.get("token") or "")
-    if not token:
-        raise KuroException("登录接口未返回登录态，请稍后重试")
-    return {"token": token, "userId": str(data.get("userId") or "")}
 
 
 def kuro_login_complete(store: KuroStore, token: str, source: str = "android",
