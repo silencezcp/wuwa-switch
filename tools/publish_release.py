@@ -125,7 +125,7 @@ def main() -> int:
 
     encoded_token = urllib.parse.quote(token)
     notes = release_notes(version)
-    releases = request(API + "/releases?access_token=" + encoded_token)
+    releases = request(API + "/releases?access_token=" + encoded_token + "&per_page=100")
     release = next((r for r in releases if str(r.get("tag_name", "")).lower() == tag.lower()), None)
     if release is None:
         payload = {
