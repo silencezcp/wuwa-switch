@@ -28,6 +28,8 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field
 
+from .settings import data_file
+
 TOOLBOX_FILE = "toolbox.json"
 PLAYTIME_FILE = "playtime.json"
 KURO_ACCOUNTS_FILE = "kuro-accounts.json"
@@ -115,7 +117,7 @@ class ToolboxSettings:
 
     @classmethod
     def load(cls, app_root: str | None = None) -> "ToolboxSettings":
-        path = os.path.join(app_root or default_app_root(), TOOLBOX_FILE)
+        path = data_file(app_root or default_app_root(), TOOLBOX_FILE)
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 root = json.load(fh)
@@ -126,7 +128,7 @@ class ToolboxSettings:
         return cls()
 
     def save(self, app_root: str | None = None) -> None:
-        path = os.path.join(app_root or default_app_root(), TOOLBOX_FILE)
+        path = data_file(app_root or default_app_root(), TOOLBOX_FILE)
         _atomic_write_json(path, {k: getattr(self, k) for k in self.__dataclass_fields__})
 
     @property
@@ -322,7 +324,7 @@ class PlayTimeTracker:
     """记录游戏运行时段，崩溃最多丢失 15 秒（心跳落盘）。"""
 
     def __init__(self, app_root: str | None = None):
-        self.path = os.path.join(app_root or default_app_root(), PLAYTIME_FILE)
+        self.path = data_file(app_root or default_app_root(), PLAYTIME_FILE)
         self._lock = threading.Lock()
         self.sessions: list[dict] = self._load()
         self._open_index: int | None = None
@@ -436,7 +438,7 @@ def _device_headers(account: dict | None) -> dict:
 # --------------------------------------------------------------------------- 库街区账号存储
 class KuroStore:
     def __init__(self, app_root: str | None = None):
-        self.path = os.path.join(app_root or default_app_root(), KURO_ACCOUNTS_FILE)
+        self.path = data_file(app_root or default_app_root(), KURO_ACCOUNTS_FILE)
         self.accounts: list[dict] = self._load()
 
     def _load(self) -> list[dict]:
@@ -1432,7 +1434,7 @@ TOWER_HISTORY_FILE = "tower-history.json"
 
 
 def load_tower_history(app_root: str | None = None) -> list[dict]:
-    path = os.path.join(app_root or default_app_root(), TOWER_HISTORY_FILE)
+    path = data_file(app_root or default_app_root(), TOWER_HISTORY_FILE)
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -1508,7 +1510,7 @@ def save_tower_history(app_root: str | None, tower, new_tower, slash) -> list[di
         history.sort(key=lambda item: float(item.get("endAt") or 0))
         history = history[-60:]
         try:
-            _atomic_write_json(os.path.join(app_root or default_app_root(), TOWER_HISTORY_FILE), history)
+            _atomic_write_json(data_file(app_root or default_app_root(), TOWER_HISTORY_FILE), history)
         except OSError:
             pass
     return history

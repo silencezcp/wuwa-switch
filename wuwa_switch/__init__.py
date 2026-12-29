@@ -1,7 +1,7 @@
 """WuWa Switch —— 鸣潮双服切换台（Python 版）。
 
 本包为原 C#「鸣潮 · 双服切换台」的 Python 迁移版本：
-- 保留原有数据目录布局（E:\\WuWa Switch）、settings.json / state.json 格式；
+- 保留原有数据目录（E:\\WuWa Switch）与 settings.json / state.json 格式，用户数据 JSON 统一收拢到 `data/userdata/` 并自动迁移旧文件；
 - 通过 pyappify 打包发布并从 Gitee 仓库自动更新。
 """
 

@@ -18,6 +18,7 @@ from .region import ALL_REGIONS, Region, display_name, parse_region, region_key
 from .settings import (
     AppSettingsStore,
     ResourceTierScanner,
+    data_file,
     normalize_tier,
 )
 
@@ -107,7 +108,7 @@ class ManagerOptions:
 
     @property
     def state_file(self) -> str:
-        return os.path.join(self.app_root, "state.json")
+        return data_file(self.app_root, "state.json")
 
     @property
     def log_file(self) -> str:

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from .region import Region
+from .settings import data_file
 
 SOURCE_URL = "https://wuwawiki.com/codes/"
 SCHEMA = "wuwa-switch-redeem-codes"
@@ -187,12 +188,12 @@ def _visible_map(rows: list[CodeRow]) -> dict[Region, object]:
 
 def load_cached(options) -> dict[Region, object]:
     """立即从本地缓存展示兑换码。"""
-    return _visible_map(load_cache(os.path.join(options.app_root, "redeem-codes.json")))
+    return _visible_map(load_cache(data_file(options.app_root, "redeem-codes.json")))
 
 
 def load_or_fetch(options) -> dict[Region, object]:
     """联网刷新兑换码并写缓存，失败时沿用本地缓存。"""
-    path = os.path.join(options.app_root, "redeem-codes.json")
+    path = data_file(options.app_root, "redeem-codes.json")
     try:
         fresh = fetch_latest()
         if fresh:

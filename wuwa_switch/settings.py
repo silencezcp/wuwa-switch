@@ -5,12 +5,42 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from .region import Region, display_name, parse_region
 
 SETTINGS_SCHEMA = "wuwa-switch-settings"
+USER_DATA_DIR = os.path.join("data", "userdata")
+
+
+def data_file(app_root: str, filename: str) -> str:
+    """返回用户数据 JSON 路径（`<app_root>/data/userdata/<filename>`）。
+
+    旧版本把用户数据 JSON 直接放在 `<app_root>` 根目录；首次访问时自动迁移到
+    `data/userdata`，保证从旧版升级及后续版本更新时数据不丢失。
+    """
+    target_dir = os.path.join(app_root, USER_DATA_DIR)
+    target = os.path.join(target_dir, filename)
+    legacy = os.path.join(app_root, filename)
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError:
+        return legacy if os.path.isfile(legacy) else target
+    if filename.lower().endswith(".json") and os.path.isfile(legacy) and not os.path.exists(target):
+        try:
+            os.replace(legacy, target)
+        except OSError:
+            try:
+                shutil.copy2(legacy, target)
+            except OSError:
+                return legacy
+            try:
+                os.remove(legacy)
+            except OSError:
+                pass
+    return target
 _TIER_PRIORITY = ("UHD", "HD", "SD")
 
 
@@ -206,7 +236,7 @@ class AppSettings:
 class AppSettingsStore:
     @staticmethod
     def settings_file(options) -> str:
-        return os.path.join(options.app_root, "settings.json")
+        return data_file(options.app_root, "settings.json")
 
     @classmethod
     def try_load(cls, options) -> AppSettings | None:

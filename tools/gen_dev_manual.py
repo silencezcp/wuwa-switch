@@ -67,7 +67,7 @@ MODULE_INTROS = {
     "wuwa_switch/region.py": "区服枚举与命名转换：`Region.CHINA` / `Region.GLOBAL`、命令行键名（cn/global）、中英文显示名。",
     "wuwa_switch/native.py": "Windows 原生能力封装：目录联接（junction）创建/识别/解析、路径比较、文件版本读取、跨进程互斥锁与执行路径解析。",
     "wuwa_switch/process.py": "进程相关工具：枚举进程、查找游戏/启动器相关进程、结束主窗口与进程树、以 ShellExecute 方式分离启动外部程序。",
-    "wuwa_switch/settings.py": "设置模型与读写：`settings.json` 路径与持久化、路径解析、资源档位扫描（UHD/HD/SD 识别）、设置应用与自动探测客户端目录。",
+    "wuwa_switch/settings.py": "设置模型与读写：用户数据 JSON 统一路径与旧版自动迁移（`data_file`）、`settings.json` 持久化、路径解析、资源档位扫描（UHD/HD/SD 识别）、设置应用与自动探测客户端目录。",
     "wuwa_switch/core.py": "核心管理逻辑：`ManagerOptions` 路径选项、`Manager.inspect()` 状态快照、切换当前区服符号链接、首次整理/迁移、目录修复/还原、直接启动游戏与官方启动器、结束游戏/启动器进程、日志写入与滚动。",
     "wuwa_switch/account.py": "官方启动器实时账号状态：解析 Chromium LevelDB/缓存/日志获取登录态与账号数据（昵称、等级、结晶波片、结晶单质、活跃度、先约电台等），含本地缓存与过期刷新。",
     "wuwa_switch/background.py": "主界面官方动态背景：官方背景配置解析、视频下载、WWBG 帧包编解码、缓存状态判定、使用 Media Foundation 将视频转为帧包、运行时动画加载与逐帧绘制。",
@@ -110,6 +110,7 @@ MODULE_INTROS = {
 
 KEY_NOTES = {
     "main": "统一入口：解析命令行参数，支持 `--selftest` 打包环境自检、`--ui-preview` 界面截图预览、CLI 子命令与默认 GUI 启动。",
+    "data_file": "返回 `<app_root>/data/userdata/<filename>`；首次访问时把旧版根目录同名 JSON 原子迁移到该目录，新文件已存在时不覆盖、也不删除旧文件，保证升级不丢数据。",
     "md5_file": "按分块读取文件并计算其 MD5 校验值。",
     "_commit_file": "校验临时文件后原子替换目标文件，避免下载中断留下半成品。",
     "_measure_dir": "递归统计目录占用字节数与文件数。",
@@ -1088,19 +1089,22 @@ WuWa-Switch.exe（PyAppify 启动器，同目录需有 pyappify.yml）
 
 | 路径 | 用途 |
 | --- | --- |
-| `settings.json` | 区服客户端/启动器目录、画质档位等设置（`settings.AppSettingsStore`） |
-| `state.json` | 当前活动区服键（cn/global），仅作信息记录，实际以磁盘联接校验为准 |
+| `data/userdata/settings.json` | 区服客户端/启动器目录、画质档位等设置（`settings.AppSettingsStore`） |
+| `data/userdata/state.json` | 当前活动区服键（cn/global），仅作信息记录，实际以磁盘联接校验为准 |
+| `data/userdata/account-cache.json` | 实时账号状态缓存（`account.load_cached_snapshot/save_cached_snapshot`） |
+| `data/userdata/redeem-codes.json` | 兑换码缓存（`redeem.load_cached/load_or_fetch`） |
+| `data/userdata/kuro-accounts.json` | 库街区账号（登录态、角色列表、来源 android/h5） |
+| `data/userdata/toolbox.json` | 工具箱设置（`ToolboxSettings`） |
+| `data/userdata/playtime.json` | 游玩时长会话记录（`PlayTimeTracker`） |
+| `data/userdata/tower-history.json` | 深塔/海墟往期赛季快照（`save_tower_history`） |
 | `logs/manager.log` | 主程序管理日志（超过 2MB 自动滚动为 `manager.log.1`） |
-| `account-cache.json` | 实时账号状态缓存（`account.load_cached_snapshot/save_cached_snapshot`） |
 | `gacha/gacha-data.json` | 抽卡档案（账号、记录、同步时间、链接生成时间、最近错误等） |
 | `gacha/backups/` | 抽卡档案自动备份（最多保留 15 份） |
 | `gacha/webdav-settings.json` | WebDAV 配置（密码加密/混淆保存） |
-| `kuro-accounts.json` | 库街区账号（登录态、角色列表、来源 android/h5） |
-| `toolbox.json` | 工具箱设置（`ToolboxSettings`） |
-| `playtime.json` | 游玩时长会话记录（`PlayTimeTracker`） |
-| `tower-history.json` | 深塔/海墟往期赛季快照（`save_tower_history`） |
 | `bg/` | 官方背景视频状态、缓存帧包 `current.bin` 等 |
 | `data/apps/WuWa-Switch/` | PyAppify 应用目录（`working/` 为 Python 源码与运行时，`app.json` 为启动器配置） |
+
+**旧版数据迁移**：v1.1.38 起用户数据 JSON 统一收拢到 `data/userdata/`。`settings.data_file()` 在首次读取时自动把旧版根目录同名 JSON 原子迁移（`os.replace`，跨卷回退为复制）到该目录；若新路径已存在则不覆盖、也不删除旧文件，确保从旧版升级及后续版本更新均不丢失数据。
 
 写入约定：JSON 配置尽量采用临时文件 + `os.replace` 原子写入；损坏的抽卡档案不覆盖原件，提示从 `backups/` 恢复。
 

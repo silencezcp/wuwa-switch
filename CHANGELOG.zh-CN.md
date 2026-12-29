@@ -1,5 +1,10 @@
 # 更新日志
 
+## v1.1.38 (2026-12-30)
+
+- 根目录散落的 8 个用户数据 JSON（`settings.json`、`state.json`、`account-cache.json`、`redeem-codes.json`、`toolbox.json`、`playtime.json`、`kuro-accounts.json`、`tower-history.json`）统一移入 `data\userdata\`，根目录保持整洁。
+- 新增 `settings.data_file()` 统一路径解析与旧版自动迁移：首次访问时把旧版根目录 JSON 原子迁移到 `data\userdata\`；若新路径已存在则不覆盖、也不删除旧文件，确保从当前版本升级到更高版本时数据不丢失。已同步更新全部调用、开发手册与说明文档。
+
 ## v1.1.37 (2026-12-30)
 
 - 修复启动游戏、启动官方启动器或档位下载完成后，主界面「占用空间」变成 `--` 的问题：不重新扫描大小的状态刷新现在统一沿用上次统计到的各服占用字节数与文件数。

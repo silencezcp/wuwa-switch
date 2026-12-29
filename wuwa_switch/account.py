@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .region import Region, region_key
+from .settings import data_file
 
 GLOBAL_ENDPOINT = "https://pc-launcher-sdk-api.kurogame.net/game/queryRole"
 CHINA_ENDPOINT = "https://pc-launcher-sdk-api.kurogame.com/game/queryRole"
@@ -472,7 +473,7 @@ def refresh_session(session: LauncherSession) -> AccountSnapshot:
 
 def cache_path(app_root: str | None = None) -> str:
     root = app_root or os.environ.get("WUWA_SWITCH_HOME") or r"E:\WuWa Switch"
-    return os.path.join(root, ACCOUNT_CACHE_NAME)
+    return data_file(root, ACCOUNT_CACHE_NAME)
 
 
 def _entry_from_snapshot(snapshot: AccountSnapshot) -> dict:

@@ -98,7 +98,7 @@ def test_kuro_refresh_and_sign_with_fake_api(tmp_path, monkeypatch):
     toolbox.kuro_refresh_account(store, account)
     assert account["userId"] == "42"
     assert len(account["roles"]) == 2
-    assert (tmp_path / "kuro-accounts.json").exists()
+    assert (tmp_path / "data" / "userdata" / "kuro-accounts.json").exists()
     assert calls[0][2] == [("gameId", "3")]
     assert calls[0][1].get("token") == "tok-1234567890"
 
@@ -347,7 +347,7 @@ def test_kuro_login_complete_updates_existing_by_user_id(tmp_path, monkeypatch):
     assert account["label"] == "主号"
     assert account["userId"] == "77"
     assert account["roles"][0]["roleName"] == "今汐"
-    assert (tmp_path / "kuro-accounts.json").exists()
+    assert (tmp_path / "data" / "userdata" / "kuro-accounts.json").exists()
 
     again = toolbox.kuro_login_complete(store, "tok-new-2", source="android", device_id="dev-41")
     assert len(store.accounts) == 1

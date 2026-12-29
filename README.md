@@ -3,7 +3,7 @@
 > **当前主程序：Python 版（v1.1.0 起）** —— 已转为 Python + PySide6，使用 PyAppify 打包，通过 Gitee 仓库标签自动更新。
 >
 > - **本机客户端**：`E:\WuWa Switch\WuWa-Switch.exe`（PyAppify 启动器，同目录有 `pyappify.yml` 与 `data\`）。启动器会检查 `https://gitee.com/silence95/WuWa-Switch.git` 的版本标签，正式版自动更新；也可在「更改版本…」中切换或降级到历史版本。
-> - **数据兼容**：Python 版继续使用 `E:\WuWa Switch` 下的 `settings.json`、`state.json` 与 `logs\manager.log`，与原 C# 版共用同一套配置和受管目录。
+> - **数据兼容**：用户数据 JSON 统一保存在 `E:\WuWa Switch\data\userdata\`（含 `settings.json`、`state.json`、`account-cache.json`、`redeem-codes.json`、`toolbox.json`、`playtime.json`、`kuro-accounts.json`、`tower-history.json`），旧版根目录 JSON 在首次运行时自动迁移，升级不丢数据；`logs\manager.log` 与受管目录位置不变。
 > - **已迁移功能**：双服卡片与切换、首次整理、目录修复、还原、直接启动游戏（`-krqlv`）、启动/关闭官方启动器、关闭游戏会话进程、路径设置（含客户端自动识别）、托盘常驻，以及命令行 `status` / `switch` / `migrate` / `repair` / `restore` / `launch` / `launcher` / `kill-game` / `kill-launcher`。
 > - **开发与打包**（Python 3.12.10）：
 >   - 界面：`.venv\Scripts\python.exe main.py`；命令行：`.venv\Scripts\python.exe main.py status`；测试：`.venv\Scripts\python.exe -m pytest`
@@ -85,7 +85,7 @@ Start-Process -FilePath "$dir\Client-Win64-Shipping.exe" -ArgumentList '-krqlv=u
 
 - **纯净动图**：点右上角 **眼睛图标**（或按 `H`）即可一键隐藏主页全部卡片、账号条、按钮与底栏，只保留无遮罩、无交叉淡化的原分辨率高清动态背景。图标固定在右上角同一位置，仅以睁眼 / 闭眼斜杠表示当前状态，不含文字；再点该图标、按 `H` 或 `Esc` 恢复主页，此时右上角仍保留窗口最小化/后台按钮，顶部可拖动窗口。
 - **国服 / 国际服兑换码**：每张服务器卡片右上角（状态徽章下方）显示该服最近一条符合规则的兑换码，**点击即复制到剪贴板**，并显示本地时区的截止时间与剩余天数 / 已过期天数；复制成功会短暂显示「已复制」。
-- **数据来源与隐藏规则**：启动时及每 30 分钟从 [wuwawiki.com/codes](https://wuwawiki.com/codes/) 读取按官方公告整理的国服 / 国际服兑换码与精确过期时间，`F5` 可手动刷新；联网失败自动回退本机缓存 `E:\WuWa Switch\redeem-codes.json`。国服码与国际服码严格分开，不混显。**已过期 ≥3 天** 以及 **无截止日期 / 永久有效** 的兑换码自动隐藏；临近过期（不足 3 天）与刚过期（不足 3 天）的码会用琥珀色标出提醒尽快兑换。
+- **数据来源与隐藏规则**：启动时及每 30 分钟从 [wuwawiki.com/codes](https://wuwawiki.com/codes/) 读取按官方公告整理的国服 / 国际服兑换码与精确过期时间，`F5` 可手动刷新；联网失败自动回退本机缓存 `E:\WuWa Switch\data\userdata\redeem-codes.json`。国服码与国际服码严格分开，不混显。**已过期 ≥3 天** 以及 **无截止日期 / 永久有效** 的兑换码自动隐藏；临近过期（不足 3 天）与刚过期（不足 3 天）的码会用琥珀色标出提醒尽快兑换。
 
 > **直接启动不会执行官方启动器的更新流程。** 有版本更新或资源修复时，请点「官方启动器」完成校验/更新，退出官方启动器后再直接启动游戏。不要绕过强制更新，也不要在官方启动器运行时并行直启。
 
@@ -147,7 +147,7 @@ Start-Process -FilePath "$dir\Client-Win64-Shipping.exe" -ArgumentList '-krqlv=u
 - 请填写两个区服各自的真实游戏数据目录。若填入的是切换台维护的启动器联接，会按字面路径使用，可能因两个区服指向同一活动快照或形成 `active → 启动器联接 → active` 循环而在保存时被拒绝；切换时只改 `active\game` 活动入口，不会用联接覆盖真实游戏目录。
 - 启动器文件夹是包含 `launcher.exe` 的官方启动器目录，可分别指定国服与国际服。两个区的客户端不能指向同一目录。
 - 「恢复默认路径」只把四个输入框恢复成工具默认位置，尚未写入；点 **「保存并应用」** 才持久化并立即切换到新配置。取消、关闭窗口或验证失败不会改变原配置。
-- 设置保存在 `E:\WuWa Switch\settings.json`，只包含四个目录路径、模式版本和更新时间，不包含账号会话、令牌或抽卡档案。写入先落到临时文件再替换；损坏或被截断的设置文件在启动时被安全忽略并回退默认值。
+- 设置保存在 `E:\WuWa Switch\data\userdata\settings.json`，只包含四个目录路径、模式版本和更新时间，不包含账号会话、令牌或抽卡档案。写入先落到临时文件再替换；损坏或被截断的设置文件在启动时被安全忽略并回退默认值。
 
 ### 自动扫描 UHD / HD / SD
 
