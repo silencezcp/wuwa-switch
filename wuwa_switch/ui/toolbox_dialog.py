@@ -5,8 +5,8 @@ from __future__ import annotations
 import datetime as dt
 import time
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPen
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -19,11 +19,14 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListView,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
     QStackedWidget,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
@@ -32,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import ManagerOptions
+from ..gacha_icons import get_icons
 from ..region import Region
 from ..toolbox import (
     KujiequClient,
@@ -73,15 +77,19 @@ QPushButton#closeBtn { background-color: transparent; border: none; color: #9db0
 QPushButton#closeBtn:hover { color: #f2f7ff; background-color: rgba(50, 70, 100, 0.6); border-radius: 8px; }
 QPushButton#backBtn { background-color: transparent; border: none; color: #bfe6ff; padding: 4px 8px; }
 QPushButton#backBtn:hover { color: #ffffff; background-color: rgba(50, 80, 110, 0.45); border-radius: 8px; }
-QLineEdit, QPlainTextEdit, QTextBrowser, QTableWidget, QComboBox, QSpinBox, QDoubleSpinBox {
+QLineEdit, QPlainTextEdit, QTextBrowser, QTableWidget, QSpinBox, QDoubleSpinBox {
     background-color: rgba(9, 16, 29, 0.62); color: #e6eefb; border: 1px solid rgba(84, 124, 174, 0.55); border-radius: 8px; padding: 5px 8px;
     selection-background-color: #2c5a78; selection-color: #ffffff;
 }
-QComboBox QAbstractItemView { background-color: #101a2c; color: #e6eefb; selection-background-color: #23425c; border: 1px solid #2a4464; }
+QComboBox { background-color: rgba(9, 16, 29, 0.78); color: #e6eefb; border: 1px solid rgba(84, 124, 174, 0.62); border-radius: 10px; padding: 6px 38px 6px 14px; min-height: 26px; font-size: 13px; }
+QComboBox:hover { border-color: rgba(120, 200, 255, 0.78); background-color: rgba(16, 28, 48, 0.88); }
+QComboBox:focus { border-color: rgba(120, 210, 255, 0.95); }
+QComboBox::drop-down { border: none; width: 36px; background: transparent; }
+QComboBox::down-arrow { image: none; width: 0; height: 0; }
 QHeaderView::section { background-color: rgba(24, 40, 64, 0.72); color: #a7bad6; border: none; padding: 6px; font-weight: bold; }
 QTableWidget { gridline-color: rgba(50, 74, 108, 0.6); }
 QTableWidget::item:selected { background-color: rgba(44, 84, 118, 0.75); }
-QTableWidget::item { background: transparent; }
+QTableWidget::item { background: transparent; padding: 4px 8px; }
 QCheckBox { color: #dce6f5; spacing: 8px; }
 QScrollArea { background: transparent; border: none; }
 QScrollBar:vertical { background: rgba(12, 20, 34, 0.5); width: 10px; border-radius: 5px; }
@@ -118,6 +126,595 @@ class _Task(QThread):
 
 
 _ACTIVE_TASKS: set["_Task"] = set()
+
+
+class _ComboItemDelegate(QStyledItemDelegate):
+    """下拉列表选项：统一大行高，便于点击。"""
+
+    def sizeHint(self, option, index):  # noqa: N802
+        size = super().sizeHint(option, index)
+        size.setHeight(40)
+        return size
+
+
+class GlassComboBox(QComboBox):
+    """统一风格的大尺寸下拉框：深色圆角弹出列表、更高选项行、清晰悬停与选中态。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(40)
+        self.setMaxVisibleItems(9)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(8)
+        view = QListView(self)
+        view.setItemDelegate(_ComboItemDelegate(view))
+        view.setSpacing(2)
+        view.setMouseTracking(True)
+        view.setUniformItemSizes(True)
+        view.setStyleSheet(
+            "QListView { background-color: #0f1c30; border: 1px solid rgba(110, 165, 230, 0.55); border-radius: 10px;"
+            " padding: 6px; outline: 0; color: #e6eefb; font-size: 13px; }"
+            "QListView::item { min-height: 38px; padding: 4px 12px; border-radius: 7px; }"
+            "QListView::item:hover { background-color: rgba(44, 94, 126, 0.72); }"
+            "QListView::item:selected { background-color: rgba(49, 122, 156, 0.88); color: #ffffff; }"
+        )
+        self.setView(view)
+        self._style_popup()
+
+    def _style_popup(self) -> None:
+        view = self.view()
+        if view is None:
+            return
+        popup = view.window()
+        try:
+            popup.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+            popup.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, True)
+            popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            popup.setStyleSheet("background: transparent; border: none;")
+        except Exception:
+            pass
+
+    def showPopup(self) -> None:  # noqa: N802
+        self._style_popup()
+        view = self.view()
+        width = max(self.width(), 180)
+        if view is not None:
+            view.setMinimumWidth(width)
+        super().showPopup()
+        if view is not None:
+            try:
+                popup = view.window()
+                popup.resize(max(popup.width(), width), popup.height())
+            except Exception:
+                pass
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor("#bfe6ff"), 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        cx = self.width() - 19
+        cy = self.height() // 2 + 1
+        p.drawLine(cx - 4, cy - 2, cx, cy + 2)
+        p.drawLine(cx, cy + 2, cx + 4, cy - 2)
+        p.end()
+
+
+class _SortItem(QTableWidgetItem):
+    """表格排序项：按传入数值/文本键排序，显示内容不变。"""
+
+    def __init__(self, text: str, sort_key=None, align=None):
+        super().__init__(str(text))
+        self._sort_key = sort_key if sort_key is not None else str(text)
+        if align is not None:
+            self.setTextAlignment(align)
+
+    def __lt__(self, other):
+        left = self._sort_key
+        right = getattr(other, "_sort_key", other.text())
+        try:
+            return left < right
+        except TypeError:
+            return str(left) < str(right)
+
+
+_TOWER_PANEL_QSS = """
+QFrame#towerSection { background-color: rgba(14, 25, 44, 0.74); border: 1px solid rgba(105, 150, 215, 0.24); border-radius: 14px; }
+QFrame#towerRow { background-color: rgba(255, 255, 255, 0.035); border: 1px solid rgba(120, 160, 220, 0.12); border-radius: 9px; }
+QProgressBar { background-color: rgba(255, 255, 255, 0.07); border: none; border-radius: 4px; }
+QProgressBar::chunk { border-radius: 4px; background-color: #4fd1c5; }
+QLabel#towerMuted { color: #8fa4c4; font-size: 12px; }
+QLabel#towerChip { color: #cfe3ff; background-color: rgba(55, 95, 140, 0.24); border: 1px solid rgba(110, 160, 220, 0.22); border-radius: 8px; padding: 2px 8px; font-size: 11px; }
+"""
+
+
+def _to_float(value, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+class TowerReportPanel(QScrollArea):
+    """深塔海墟可视化面板：分区卡片 + 进度条 + 徽章，替代大段纯文本。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setStyleSheet(_TOWER_PANEL_QSS)
+        self._has_report = False
+        self._content = QWidget()
+        self._content.setObjectName("towerContent")
+        self._layout = QVBoxLayout(self._content)
+        self._layout.setContentsMargins(4, 4, 10, 6)
+        self._layout.setSpacing(12)
+        self._layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.setWidget(self._content)
+        self.show_placeholder("点击「获取深塔海墟数据」后在此展示")
+
+    def has_report(self) -> bool:
+        return self._has_report
+
+    def _clear(self) -> None:
+        while self._layout.count():
+            item = self._layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    @staticmethod
+    def _muted(text: str, wrap: bool = True) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("towerMuted")
+        label.setWordWrap(wrap)
+        return label
+
+    def _section(self, title: str, accent: str, subtitle: str = "", badge: str = ""):
+        frame = QFrame()
+        frame.setObjectName("towerSection")
+        body = QVBoxLayout(frame)
+        body.setContentsMargins(16, 14, 16, 14)
+        body.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(9)
+        bar = QFrame()
+        bar.setFixedSize(4, 18)
+        bar.setStyleSheet("background-color: {}; border-radius: 2px;".format(accent))
+        head.addWidget(bar)
+        title_label = QLabel(title)
+        title_label.setStyleSheet("color: {}; font-size: 15px; font-weight: bold; background: transparent;".format(accent))
+        head.addWidget(title_label)
+        if badge:
+            badge_label = QLabel(badge)
+            badge_label.setStyleSheet(
+                "color: #e7f1ff; background-color: rgba(62, 108, 152, 0.34);"
+                " border: 1px solid rgba(112, 168, 230, 0.28); border-radius: 10px;"
+                " padding: 2px 9px; font-size: 11px;"
+            )
+            head.addWidget(badge_label)
+        head.addStretch(1)
+        if subtitle:
+            sub = QLabel(subtitle)
+            sub.setStyleSheet("color: #93a8c7; font-size: 12px; background: transparent;")
+            head.addWidget(sub)
+        body.addLayout(head)
+        return frame, body
+
+    @staticmethod
+    def _top_row() -> QFrame:
+        row = QFrame()
+        row.setObjectName("towerRow")
+        return row
+
+    def _bar(self, value: float, maximum: float, color: str, height: int = 8) -> QProgressBar:
+        bar = QProgressBar()
+        bar.setTextVisible(False)
+        top = max(1, int(round(maximum)))
+        bar.setRange(0, top)
+        bar.setValue(max(0, min(top, int(round(value)))))
+        bar.setFixedHeight(height)
+        bar.setStyleSheet(
+            "QProgressBar {{ background-color: rgba(255, 255, 255, 0.07); border: none; border-radius: {}px; }}"
+            "QProgressBar::chunk {{ border-radius: {}px; background-color: {}; }}".format(height // 2, height // 2, color)
+        )
+        return bar
+
+    def show_placeholder(self, text: str, history=None) -> None:
+        self._has_report = False
+        self._clear()
+        tip = self._muted(text)
+        tip.setStyleSheet("color: #8fa4c4; font-size: 13px; padding: 8px 4px;")
+        self._layout.addWidget(tip)
+        if history:
+            self._layout.addWidget(self._build_history(history))
+
+    def show_error(self, message: str) -> None:
+        self._has_report = False
+        self._clear()
+        label = QLabel("获取失败：" + message)
+        label.setWordWrap(True)
+        label.setStyleSheet(
+            "color: #ffb3a6; background-color: rgba(160, 56, 48, 0.22);"
+            " border: 1px solid rgba(255, 120, 100, 0.35); border-radius: 10px; padding: 10px 12px;"
+        )
+        self._layout.addWidget(label)
+
+    def set_data(self, tower, new_tower, slash, hologram, explore, errors=(), warning: str = "", history=None) -> None:
+        self._has_report = True
+        self._clear()
+        if warning:
+            warn = QLabel("⏳ " + warning)
+            warn.setWordWrap(True)
+            warn.setStyleSheet(
+                "color: #ffe0a3; background-color: rgba(160, 112, 32, 0.22);"
+                " border: 1px solid rgba(255, 190, 90, 0.35); border-radius: 10px; padding: 8px 12px;"
+            )
+            self._layout.addWidget(warn)
+        if errors:
+            err = QLabel("部分数据获取失败：\n" + "\n".join(errors))
+            err.setWordWrap(True)
+            err.setStyleSheet(
+                "color: #ffc0b5; background-color: rgba(150, 55, 48, 0.18);"
+                " border: 1px solid rgba(255, 120, 100, 0.28); border-radius: 10px; padding: 8px 12px;"
+            )
+            self._layout.addWidget(err)
+        self._layout.addWidget(self._build_tower(tower))
+        self._layout.addWidget(self._build_new_tower(new_tower))
+        self._layout.addWidget(self._build_slash(slash))
+        self._layout.addWidget(self._build_hologram(hologram))
+        self._layout.addWidget(self._build_explore(explore))
+        if history:
+            self._layout.addWidget(self._build_history(history))
+
+    @staticmethod
+    def _remaining(millis) -> str:
+        from ..toolbox import format_remaining
+
+        return format_remaining(millis)
+
+    def _build_tower(self, tower) -> QFrame:
+        accent = "#f2c56b"
+        locked = not isinstance(tower, dict) or (tower.get("isUnlock") is False and not tower.get("difficultyList"))
+        diffs = []
+        total_star = total_max = 0
+        if isinstance(tower, dict):
+            diffs = [d for d in (tower.get("difficultyList") or []) if isinstance(d, dict)]
+            diffs.sort(key=lambda d: (0 if _to_int(d.get("difficulty")) == 3 else 1, -_to_int(d.get("difficulty"))))
+            for diff in diffs:
+                for area in diff.get("towerAreaList") or []:
+                    if isinstance(area, dict):
+                        total_star += _to_int(area.get("star"))
+                        total_max += _to_int(area.get("maxStar"))
+        subtitle = self._remaining(tower.get("seasonEndTime")) if isinstance(tower, dict) else ""
+        badge = "{} / {} ★".format(total_star, total_max) if total_max else ""
+        frame, body = self._section("逆境深塔", accent, subtitle=subtitle, badge=badge)
+        if locked or not diffs:
+            body.addWidget(self._muted("未解锁或本期暂无记录"))
+            return frame
+        for diff in diffs:
+            diff_label = QLabel(str(diff.get("difficultyName") or "难度 {}".format(diff.get("difficulty"))))
+            diff_label.setStyleSheet("color: #a9c7ef; font-size: 12px; font-weight: bold; background: transparent; padding-top: 2px;")
+            body.addWidget(diff_label)
+            for area in diff.get("towerAreaList") or []:
+                if not isinstance(area, dict):
+                    continue
+                star = _to_int(area.get("star"))
+                max_star = _to_int(area.get("maxStar"))
+                row = self._top_row()
+                row_layout = QVBoxLayout(row)
+                row_layout.setContentsMargins(11, 8, 11, 8)
+                row_layout.setSpacing(6)
+                top = QHBoxLayout()
+                name = QLabel(str(area.get("areaName") or "区域"))
+                name.setStyleSheet("color: #e9f2ff; font-size: 13px; font-weight: bold; background: transparent;")
+                top.addWidget(name)
+                top.addStretch(1)
+                full = max_star > 0 and star >= max_star
+                star_label = QLabel("{} / {} ★".format(star, max_star))
+                star_label.setStyleSheet(
+                    "color: {}; font-size: 12px; font-weight: bold; background: transparent;".format(accent if full else "#9fb8d8")
+                )
+                top.addWidget(star_label)
+                row_layout.addLayout(top)
+                row_layout.addWidget(self._bar(star, max_star, accent if full else "#5b9bd5"))
+                floors = sorted(
+                    [f for f in (area.get("floorList") or []) if isinstance(f, dict)],
+                    key=lambda f: _to_int(f.get("floor")),
+                )
+                if floors:
+                    chips = QHBoxLayout()
+                    chips.setSpacing(6)
+                    for floor in floors:
+                        floor_star = _to_int(floor.get("star"))
+                        chip = QLabel("第{}层 ★{}".format(floor.get("floor", 0), floor_star))
+                        chip.setStyleSheet(
+                            "color: {}; background-color: rgba({}); border: 1px solid rgba(120, 170, 230, 0.2);"
+                            " border-radius: 7px; padding: 2px 8px; font-size: 11px;".format(
+                                "#ffe2a3" if floor_star >= 3 else "#b6c8e3",
+                                "150, 112, 40, 0.30" if floor_star >= 3 else "55, 95, 140, 0.22",
+                            )
+                        )
+                        chips.addWidget(chip)
+                    chips.addStretch(1)
+                    row_layout.addLayout(chips)
+                body.addWidget(row)
+        return frame
+
+    def _build_new_tower(self, new_tower) -> QFrame:
+        accent = "#a78bfa"
+        locked = not isinstance(new_tower, dict) or new_tower.get("isUnlock") is False
+        modes = []
+        if isinstance(new_tower, dict):
+            modes = [m for m in (new_tower.get("modeDetails") or []) if isinstance(m, dict)]
+        subtitle = self._remaining(new_tower.get("endTime")) if isinstance(new_tower, dict) else ""
+        frame, body = self._section("终焉矩阵", accent, subtitle=subtitle)
+        if locked:
+            body.addWidget(self._muted("未解锁或本期暂无记录"))
+            return frame
+        if not modes:
+            body.addWidget(self._muted("暂无通关记录"))
+            return frame
+        for mode in modes:
+            mode_id = _to_int(mode.get("modeId"))
+            name = {0: "稳态", 1: "奇点"}.get(mode_id, "模式 {}".format(mode.get("modeId")))
+            score = _to_int(mode.get("score"))
+            passed = _to_int(mode.get("passBoss"))
+            total = _to_int(mode.get("bossCount"))
+            block = self._top_row()
+            block_layout = QVBoxLayout(block)
+            block_layout.setContentsMargins(12, 10, 12, 10)
+            block_layout.setSpacing(7)
+            top = QHBoxLayout()
+            name_label = QLabel(name)
+            name_label.setStyleSheet("color: #d9ccff; font-size: 13px; font-weight: bold; background: transparent;")
+            top.addWidget(name_label)
+            top.addStretch(1)
+            score_label = QLabel("{:,} 分".format(score))
+            score_label.setStyleSheet("color: {}; font-size: 17px; font-weight: bold; background: transparent;".format(accent))
+            top.addWidget(score_label)
+            pass_label = QLabel("已通过 {}/{}".format(passed, total))
+            pass_label.setStyleSheet("color: #9fb8d8; font-size: 12px; background: transparent; padding-left: 8px;")
+            top.addWidget(pass_label)
+            block_layout.addLayout(top)
+            block_layout.addWidget(self._bar(passed, total, accent))
+            teams = [t for t in (mode.get("teams") or []) if isinstance(t, dict)]
+            if teams:
+                chips = QHBoxLayout()
+                chips.setSpacing(6)
+                for team in teams:
+                    chip = QLabel("第{}轮 · {} 分（{}/{}）".format(
+                        team.get("round", 0), team.get("score", 0), team.get("passBoss", 0), team.get("bossCount", 0)))
+                    chip.setObjectName("towerChip")
+                    chips.addWidget(chip)
+                chips.addStretch(1)
+                block_layout.addLayout(chips)
+            body.addWidget(block)
+        return frame
+
+    def _build_slash(self, slash) -> QFrame:
+        accent = "#56cfe1"
+        subtitle = self._remaining(slash.get("seasonEndTime")) if isinstance(slash, dict) else ""
+        frame, body = self._section("再生海域（海墟）", accent, subtitle=subtitle)
+        if not isinstance(slash, dict):
+            body.addWidget(self._muted("未解锁或本期暂无记录"))
+            return frame
+        diffs = [d for d in (slash.get("difficultyList") or []) if isinstance(d, dict)]
+        diffs = [d for d in diffs if _to_int(d.get("difficulty")) in (1, 2)]
+        diffs.sort(key=lambda d: -_to_int(d.get("difficulty")))
+        if not diffs:
+            body.addWidget(self._muted("暂无通关记录"))
+            return frame
+        rank_colors = {"S": "#ffd76a", "A": "#c4a7ff", "B": "#7fc8ff", "C": "#93a8c7", "D": "#93a8c7"}
+        for diff in diffs:
+            level = _to_int(diff.get("difficulty"))
+            title = "无尽湍渊" if level == 2 else "再生海域"
+            all_score = _to_int(diff.get("allScore"))
+            max_score = _to_int(diff.get("maxScore"))
+            block = self._top_row()
+            block_layout = QVBoxLayout(block)
+            block_layout.setContentsMargins(12, 10, 12, 10)
+            block_layout.setSpacing(7)
+            top = QHBoxLayout()
+            title_label = QLabel(title)
+            title_label.setStyleSheet("color: #a9f0fa; font-size: 13px; font-weight: bold; background: transparent;")
+            top.addWidget(title_label)
+            top.addStretch(1)
+            score_label = QLabel("{:,} / {:,} 分".format(all_score, max_score))
+            score_label.setStyleSheet("color: {}; font-size: 15px; font-weight: bold; background: transparent;".format(accent))
+            top.addWidget(score_label)
+            block_layout.addLayout(top)
+            block_layout.addWidget(self._bar(all_score, max_score, accent))
+            challenges = sorted(
+                [c for c in (diff.get("challengeList") or []) if isinstance(c, dict)],
+                key=lambda c: _to_int(c.get("challengeId")),
+            )
+            for challenge in challenges:
+                line = QHBoxLayout()
+                line.setSpacing(8)
+                rank = str(challenge.get("rank") or "—").upper()
+                rank_label = QLabel(rank)
+                rank_label.setFixedWidth(26)
+                rank_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                color = rank_colors.get(rank, "#93a8c7")
+                rank_label.setStyleSheet(
+                    "color: {}; background-color: rgba(255, 255, 255, 0.06); border: 1px solid rgba(140, 175, 230, 0.22);"
+                    " border-radius: 6px; padding: 1px 0; font-size: 11px; font-weight: bold;".format(color)
+                )
+                line.addWidget(rank_label)
+                name_label = QLabel("第{}关 · {}".format(challenge.get("challengeId", 0), challenge.get("challengeName") or ""))
+                name_label.setStyleSheet("color: #e3eeff; font-size: 12px; background: transparent;")
+                line.addWidget(name_label)
+                line.addStretch(1)
+                halves = [_to_int(h.get("score")) for h in (challenge.get("halfList") or []) if isinstance(h, dict)]
+                if halves:
+                    half_label = QLabel("上/下半 " + "/".join(str(x) for x in halves))
+                    half_label.setStyleSheet("color: #8fa4c4; font-size: 11px; background: transparent;")
+                    line.addWidget(half_label)
+                score_label = QLabel("{} 分".format(_to_int(challenge.get("score"))))
+                score_label.setStyleSheet("color: #d7ecff; font-size: 12px; font-weight: bold; background: transparent;")
+                line.addWidget(score_label)
+                block_layout.addLayout(line)
+            body.addWidget(block)
+        return frame
+
+    def _build_hologram(self, hologram) -> QFrame:
+        accent = "#ff9a76"
+        frame, body = self._section("全息战略", accent)
+        if not isinstance(hologram, dict):
+            body.addWidget(self._muted("暂无数据"))
+            return frame
+        groups = [g for g in (hologram.get("challengeList") or []) if isinstance(g, dict)]
+        groups.sort(key=lambda g: -_to_int(g.get("sort")))
+        seen_boss = set()
+        shown = False
+        for group in groups:
+            country = group.get("country") or {}
+            bosses = [b for b in (group.get("indexList") or []) if isinstance(b, dict)]
+            bosses.sort(key=lambda b: -_to_int(b.get("sort")))
+            bosses = [b for b in bosses if b.get("bossId") not in seen_boss]
+            if not bosses:
+                continue
+            seen_boss.update(b.get("bossId") for b in bosses)
+            shown = True
+            title = QLabel(str(country.get("countryName") or "地区"))
+            title.setStyleSheet("color: #ffc4ae; font-size: 12px; font-weight: bold; background: transparent; padding-top: 2px;")
+            body.addWidget(title)
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(7)
+            for index, boss in enumerate(bosses):
+                level = _to_int(boss.get("difficulty"))
+                row = self._top_row()
+                row_layout = QHBoxLayout(row)
+                row_layout.setContentsMargins(10, 6, 10, 6)
+                row_layout.setSpacing(8)
+                boss_label = QLabel(str(boss.get("bossName") or "BOSS"))
+                boss_label.setStyleSheet("color: #eaf2ff; font-size: 12px; background: transparent;")
+                row_layout.addWidget(boss_label)
+                row_layout.addStretch(1)
+                full = level >= 6
+                badge_label = QLabel("通关 {}/6".format(level))
+                badge_label.setStyleSheet(
+                    "color: {}; font-size: 11px; font-weight: bold; background-color: rgba({});"
+                    " border-radius: 7px; padding: 2px 7px;".format(
+                        "#ffe2a3" if full else "#b6c8e3",
+                        "150, 112, 40, 0.32" if full else "55, 95, 140, 0.22",
+                    )
+                )
+                row_layout.addWidget(badge_label)
+                grid.addWidget(row, index // 2, index % 2)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 1)
+            body.addLayout(grid)
+        if not shown:
+            body.addWidget(self._muted("暂无数据"))
+        return frame
+
+    def _build_explore(self, explore) -> QFrame:
+        accent = "#7dd3a8"
+        frame, body = self._section("地图探索度", accent)
+        if not isinstance(explore, dict):
+            body.addWidget(self._muted("暂无数据"))
+            return frame
+        countries = [c for c in (explore.get("exploreList") or []) if isinstance(c, dict)]
+        if not countries:
+            body.addWidget(self._muted("暂无数据"))
+            return frame
+        for entry in countries:
+            country = entry.get("country") or {}
+            progress = _to_float(entry.get("countryProgress"))
+            top = QHBoxLayout()
+            name = QLabel(str(country.get("countryName") or "地区"))
+            name.setStyleSheet("color: #c8f5df; font-size: 13px; font-weight: bold; background: transparent;")
+            top.addWidget(name)
+            top.addStretch(1)
+            pct = QLabel("{:.1f}%".format(progress))
+            pct.setStyleSheet("color: {}; font-size: 14px; font-weight: bold; background: transparent;".format(accent))
+            top.addWidget(pct)
+            body.addLayout(top)
+            body.addWidget(self._bar(progress, 100.0, accent, height=6))
+            areas = [a for a in (entry.get("areaInfoList") or []) if isinstance(a, dict)]
+            if not areas:
+                continue
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(8)
+            for index, area in enumerate(areas):
+                area_pct = _to_float(area.get("areaProgress"))
+                card = self._top_row()
+                card_layout = QVBoxLayout(card)
+                card_layout.setContentsMargins(10, 7, 10, 7)
+                card_layout.setSpacing(4)
+                card_top = QHBoxLayout()
+                area_name = QLabel(str(area.get("areaName") or "区域"))
+                area_name.setStyleSheet("color: #e2efff; font-size: 12px; font-weight: bold; background: transparent;")
+                card_top.addWidget(area_name)
+                card_top.addStretch(1)
+                area_pct_label = QLabel("{:.1f}%".format(area_pct))
+                color = "#6fd8c6" if area_pct >= 100 else accent if area_pct >= 80 else "#f0b86b"
+                area_pct_label.setStyleSheet("color: {}; font-size: 12px; font-weight: bold; background: transparent;".format(color))
+                card_top.addWidget(area_pct_label)
+                card_layout.addLayout(card_top)
+                card_layout.addWidget(self._bar(area_pct, 100.0, color, height=5))
+                items = []
+                min_item = 100.0
+                for item in area.get("itemList") or []:
+                    if isinstance(item, dict):
+                        item_pct = _to_float(item.get("progress"))
+                        min_item = min(min_item, item_pct)
+                        items.append("{} {:.0f}%".format(item.get("name") or "探索物", item_pct))
+                if items:
+                    item_label = QLabel(" · ".join(items))
+                    item_label.setWordWrap(True)
+                    item_color = "#7fcbb8" if min_item >= 100 else "#8fa4c4"
+                    item_label.setStyleSheet("color: {}; font-size: 10px; background: transparent;".format(item_color))
+                    card_layout.addWidget(item_label)
+                grid.addWidget(card, index // 2, index % 2)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 1)
+            body.addLayout(grid)
+        return frame
+
+    def _build_history(self, history) -> QFrame:
+        frame, body = self._section("往期记录", "#9db8e0", subtitle="共 {} 条（本机保存）".format(len(history)))
+        for item in sorted(history, key=lambda x: float(x.get("endAt") or 0), reverse=True)[:12]:
+            try:
+                end_text = dt.datetime.fromtimestamp(float(item.get("endAt") or 0)).strftime("%Y-%m-%d")
+            except (TypeError, ValueError, OSError):
+                end_text = "--"
+            row = self._top_row()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(11, 7, 11, 7)
+            row_layout.setSpacing(10)
+            mode = QLabel(str(item.get("mode") or "玩法"))
+            mode.setStyleSheet("color: #d7e6ff; font-size: 12px; font-weight: bold; background: transparent;")
+            mode.setMinimumWidth(76)
+            row_layout.addWidget(mode)
+            date = QLabel(end_text)
+            date.setStyleSheet("color: #8fa4c4; font-size: 11px; background: transparent;")
+            row_layout.addWidget(date)
+            summary = QLabel(str(item.get("summary") or ""))
+            summary.setStyleSheet("color: #cfe0f7; font-size: 12px; background: transparent;")
+            row_layout.addWidget(summary, 1)
+            updated = QLabel(str(item.get("updated") or ""))
+            updated.setStyleSheet("color: #7f94b3; font-size: 11px; background: transparent;")
+            row_layout.addWidget(updated)
+            body.addWidget(row)
+        return frame
 
 
 class FeatureCard(QFrame):
@@ -606,7 +1203,7 @@ class ToolboxDialog(QDialog):
         box.addWidget(self._section("启动行为"))
         row = QHBoxLayout()
         row.addWidget(QLabel("启动游戏后主界面"))
-        self.minimize_combo = QComboBox()
+        self.minimize_combo = GlassComboBox()
         self.minimize_combo.addItem("不处理", "none")
         self.minimize_combo.addItem("最小化到任务栏", "taskbar")
         self.minimize_combo.addItem("最小化到系统托盘", "tray")
@@ -1229,13 +1826,13 @@ class ToolboxDialog(QDialog):
         box.addWidget(self._section("角色养成数据（库街区数据中心 · 国服）"))
         row = QHBoxLayout()
         row.addWidget(QLabel("账号"))
-        self.role_account_combo = QComboBox()
+        self.role_account_combo = GlassComboBox()
         self.role_account_combo.setMinimumWidth(180)
         self.role_account_combo.currentIndexChanged.connect(
             lambda _i: self._sync_role_combo(self.role_account_combo, self.role_role_combo))
         row.addWidget(self.role_account_combo)
         row.addWidget(QLabel("角色"))
-        self.role_role_combo = QComboBox()
+        self.role_role_combo = GlassComboBox()
         self.role_role_combo.setMinimumWidth(160)
         row.addWidget(self.role_role_combo)
         self.sync_role_btn = QPushButton("同步角色数据")
@@ -1251,15 +1848,72 @@ class ToolboxDialog(QDialog):
         self.role_table = QTableWidget(0, 7)
         self.role_table.setHorizontalHeaderLabels(["角色", "等级", "星级", "属性", "武器", "共鸣链", "突破"])
         self.role_table.verticalHeader().setVisible(False)
+        self.role_table.verticalHeader().setDefaultSectionSize(62)
+        self.role_table.setIconSize(QSize(46, 46))
         self.role_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.role_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.role_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.role_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.role_table.setSortingEnabled(True)
+        header = self.role_table.horizontalHeader()
+        header.setSortIndicatorShown(True)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in range(1, 7):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         table_box.addWidget(self.role_table)
         layout.addWidget(table_card, 1)
+        self._role_sorted_once = False
         page.on_show = self._refresh_role_page
         return page
 
     def _refresh_role_page(self) -> None:
         self._fill_account_roles(self.role_account_combo, self.role_role_combo, keep=True)
+
+    def _populate_role_table(self, rows: list[dict]) -> int:
+        """填充角色表格：复用抽卡图标、加高行高，并为每列提供可排序键。"""
+        icons = get_icons()
+        table = self.role_table
+        header = table.horizontalHeader()
+        if self._role_sorted_once:
+            sort_col = header.sortIndicatorSection()
+            sort_order = header.sortIndicatorOrder()
+        else:
+            sort_col, sort_order = 1, Qt.SortOrder.DescendingOrder
+        table.setSortingEnabled(False)
+        table.clearContents()
+        table.setRowCount(len(rows))
+        star5 = 0
+        center = Qt.AlignmentFlag.AlignCenter
+        left = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+        for r, item in enumerate(rows):
+            name = str(item.get("roleName") or "")
+            star = _to_int(item.get("starLevel"))
+            if star >= 5:
+                star5 += 1
+            role_item = _SortItem(name, sort_key=name, align=left)
+            role_item.setToolTip(name)
+            pix = icons.get(name)
+            if pix is not None and not pix.isNull():
+                scaled = pix.scaled(46, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                role_item.setIcon(QIcon(scaled))
+            table.setItem(r, 0, role_item)
+            table.setItem(r, 1, _SortItem(str(item.get("level") or ""), sort_key=_to_int(item.get("level")), align=center))
+            star_item = _SortItem("★" * star if star else str(item.get("starLevel") or ""), sort_key=star, align=center)
+            if star >= 5:
+                star_item.setForeground(QBrush(QColor("#f4c96b")))
+            elif star == 4:
+                star_item.setForeground(QBrush(QColor("#b9a2ff")))
+            table.setItem(r, 2, star_item)
+            attribute = str(item.get("attributeName") or "")
+            weapon = str(item.get("weaponTypeName") or "")
+            table.setItem(r, 3, _SortItem(attribute, sort_key=attribute, align=center))
+            table.setItem(r, 4, _SortItem(weapon, sort_key=weapon, align=center))
+            table.setItem(r, 5, _SortItem(str(item.get("chainUnlockNum") or 0), sort_key=_to_int(item.get("chainUnlockNum")), align=center))
+            table.setItem(r, 6, _SortItem(str(item.get("breach") or ""), sort_key=_to_int(item.get("breach")), align=center))
+            table.setRowHeight(r, 62)
+        table.setSortingEnabled(True)
+        table.sortItems(sort_col, sort_order)
+        self._role_sorted_once = True
+        return star5
 
     def _sync_role_data(self) -> None:
         account, role = self._selected_role(self.role_account_combo, self.role_role_combo)
@@ -1275,24 +1929,8 @@ class ToolboxDialog(QDialog):
             return client.role_list()
 
         def done(rows):
-            self.role_table.setRowCount(len(rows))
-            star5 = 0
-            for r, item in enumerate(rows):
-                star = int(item.get("starLevel") or 0)
-                if star >= 5:
-                    star5 += 1
-                values = [
-                    str(item.get("roleName") or ""),
-                    str(item.get("level") or ""),
-                    "★" * star if star else str(item.get("starLevel") or ""),
-                    str(item.get("attributeName") or ""),
-                    str(item.get("weaponTypeName") or ""),
-                    str(item.get("chainUnlockNum") or 0),
-                    str(item.get("breach") or ""),
-                ]
-                for col, value in enumerate(values):
-                    self.role_table.setItem(r, col, QTableWidgetItem(value))
-            self.role_summary.setText("共 {} 名角色，其中五星 {} 名".format(len(rows), star5))
+            star5 = self._populate_role_table(rows)
+            self.role_summary.setText("共 {} 名角色，其中五星 {} 名 · 点击表头可排序".format(len(rows), star5))
 
         def fail(message):
             self.role_summary.setText("同步失败：" + message)
@@ -1309,13 +1947,13 @@ class ToolboxDialog(QDialog):
         box.addWidget(self._section("深塔 / 终焉矩阵 / 再生海域 / 全息战略 / 地图探索度（国服）"))
         row = QHBoxLayout()
         row.addWidget(QLabel("账号"))
-        self.tower_account_combo = QComboBox()
+        self.tower_account_combo = GlassComboBox()
         self.tower_account_combo.setMinimumWidth(180)
         self.tower_account_combo.currentIndexChanged.connect(
             lambda _i: self._sync_role_combo(self.tower_account_combo, self.tower_role_combo))
         row.addWidget(self.tower_account_combo)
         row.addWidget(QLabel("角色"))
-        self.tower_role_combo = QComboBox()
+        self.tower_role_combo = GlassComboBox()
         self.tower_role_combo.setMinimumWidth(160)
         row.addWidget(self.tower_role_combo)
         self.tower_btn = QPushButton("获取深塔海墟数据")
@@ -1328,34 +1966,19 @@ class ToolboxDialog(QDialog):
         layout.addWidget(card)
 
         result_card, result_box = self._card()
-        self.tower_text = QTextBrowser()
-        self.tower_text.setPlaceholderText("点击「获取深塔海墟数据」后在此展示")
-        result_box.addWidget(self.tower_text)
+        self.tower_panel = TowerReportPanel()
+        result_box.addWidget(self.tower_panel)
         layout.addWidget(result_card, 1)
         page.on_show = self._refresh_tower_page
         return page
 
     def _refresh_tower_page(self) -> None:
         self._fill_account_roles(self.tower_account_combo, self.tower_role_combo, keep=True)
-        if not self.tower_text.toPlainText().strip():
+        if not self.tower_panel.has_report():
             from ..toolbox import load_tower_history
 
             history = load_tower_history(self.app_root)
-            if history:
-                self.tower_text.setPlainText(self._format_history(history))
-
-    def _format_history(self, history: list[dict]) -> str:
-        if not history:
-            return ""
-        lines = ["【往期记录（本机保存）】"]
-        for item in sorted(history, key=lambda x: float(x.get("endAt") or 0), reverse=True)[:8]:
-            try:
-                end_text = dt.datetime.fromtimestamp(float(item.get("endAt") or 0)).strftime("%Y-%m-%d")
-            except (TypeError, ValueError, OSError):
-                end_text = "--"
-            lines.append("  {}  截止 {}  {}  （{}）".format(
-                item.get("mode") or "玩法", end_text, item.get("summary") or "", item.get("updated") or ""))
-        return "\n".join(lines)
+            self.tower_panel.show_placeholder("点击「获取深塔海墟数据」后在此展示", history=history)
 
     def _fetch_tower(self) -> None:
         account, role = self._selected_role(self.tower_account_combo, self.tower_role_combo)
@@ -1386,24 +2009,26 @@ class ToolboxDialog(QDialog):
             hologram = safe("全息战略", client.challenge_index)
             time.sleep(0.4)
             explore = safe("地图探索度", client.explore_index)
-            text, warning = format_tower_report(tower, new_tower, slash, hologram, explore)
-            if errors:
-                text += "\n\n【部分接口获取失败】\n" + "\n".join(errors)
-            return text, warning, tower, new_tower, slash
+            _, warning = format_tower_report(tower, new_tower, slash, hologram, explore)
+            return tower, new_tower, slash, hologram, explore, errors, warning
 
         def done(result):
-            text, warning, tower, new_tower, slash = result
+            tower, new_tower, slash, hologram, explore, errors, warning = result
             history = save_tower_history(self.app_root, tower, new_tower, slash)
-            if history:
-                text += "\n\n" + self._format_history(history)
-            self.tower_text.setPlainText(text)
-            self.tower_status.setText("获取完成")
+            self.tower_panel.set_data(
+                tower, new_tower, slash, hologram, explore,
+                errors=errors, warning=warning, history=history,
+            )
+            if errors:
+                self.tower_status.setText("获取完成（{} 个接口部分失败）".format(len(errors)))
+            else:
+                self.tower_status.setText("获取完成")
             if warning:
                 self._maybe_notify_season(warning)
 
         def fail(message):
             self.tower_status.setText("获取失败：" + message)
-            self.tower_text.setPlainText("获取失败：" + message)
+            self.tower_panel.show_error(message)
 
         self._run_task(work, done, fail, (self.tower_btn,))
 
@@ -1434,7 +2059,7 @@ class ToolboxDialog(QDialog):
         card, box = self._card()
         box.addWidget(self._section("库街区官方活动 / 资讯 / 公告（国服 · 免登录）"))
         row = QHBoxLayout()
-        self.news_type = QComboBox()
+        self.news_type = GlassComboBox()
         self.news_type.addItem("活动", 1)
         self.news_type.addItem("资讯", 2)
         self.news_type.addItem("公告", 3)
@@ -1442,7 +2067,7 @@ class ToolboxDialog(QDialog):
         self.news_btn = QPushButton("刷新列表")
         self.news_btn.clicked.connect(self._fetch_news)
         row.addWidget(self.news_btn)
-        self.news_status = self._caption("双击条目可在浏览器中打开库街区帖子")
+        self.news_status = self._caption("刷新后点击任意条目可在浏览器中打开库街区帖子")
         row.addWidget(self.news_status, 1)
         box.addLayout(row)
         layout.addWidget(card)
@@ -1451,11 +2076,14 @@ class ToolboxDialog(QDialog):
         self.news_table = QTableWidget(0, 2)
         self.news_table.setHorizontalHeaderLabels(["标题", "发布时间"])
         self.news_table.verticalHeader().setVisible(False)
+        self.news_table.verticalHeader().setDefaultSectionSize(42)
         self.news_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.news_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.news_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.news_table.setCursor(Qt.CursorShape.PointingHandCursor)
         self.news_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.news_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.news_table.cellDoubleClicked.connect(self._open_news_row)
+        self.news_table.cellClicked.connect(self._open_news_row)
         table_box.addWidget(self.news_table)
         layout.addWidget(table_card, 1)
         self._news_items: list[dict] = []
@@ -1472,9 +2100,14 @@ class ToolboxDialog(QDialog):
             self._news_items = list(items)
             self.news_table.setRowCount(len(items))
             for row, item in enumerate(items):
-                self.news_table.setItem(row, 0, QTableWidgetItem(item.get("title") or ""))
+                url = str(item.get("url") or "")
+                title_item = QTableWidgetItem(item.get("title") or "")
+                title_item.setData(Qt.ItemDataRole.UserRole, url)
+                title_item.setToolTip("点击在浏览器打开：" + url if url else "点击在浏览器打开")
+                self.news_table.setItem(row, 0, title_item)
                 self.news_table.setItem(row, 1, QTableWidgetItem(item.get("time") or ""))
-            self.news_status.setText("共 {} 条，双击可在浏览器打开".format(len(items)))
+                self.news_table.setRowHeight(row, 42)
+            self.news_status.setText("共 {} 条，点击条目可在浏览器打开".format(len(items)))
 
         def fail(message):
             self.news_status.setText("获取失败：" + message)
@@ -1482,7 +2115,11 @@ class ToolboxDialog(QDialog):
         self._run_task(work, done, fail, (self.news_btn,))
 
     def _open_news_row(self, row: int, _col: int) -> None:
-        if 0 <= row < len(self._news_items):
-            url = self._news_items[row].get("url") or ""
-            if url:
-                QDesktopServices.openUrl(QUrl(url))
+        url = ""
+        item = self.news_table.item(row, 0)
+        if item is not None:
+            url = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        if not url and 0 <= row < len(self._news_items):
+            url = str(self._news_items[row].get("url") or "")
+        if url:
+            QDesktopServices.openUrl(QUrl(url))

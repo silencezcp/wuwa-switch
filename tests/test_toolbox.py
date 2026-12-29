@@ -473,3 +473,108 @@ def test_request_access_rejects_old_h5_token(monkeypatch):
     with pytest.raises(toolbox.KuroException) as info:
         client.request_access()
     assert "网页验证码登录" in str(info.value)
+
+
+def test_role_table_icons_numeric_sorting_and_height(tmp_path, monkeypatch):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    monkeypatch.setenv("WUWA_SWITCH_HOME", str(tmp_path))
+    from wuwa_switch.ui.toolbox_dialog import GlassComboBox, ToolboxDialog
+
+    dialog = ToolboxDialog(None)
+    try:
+        assert isinstance(dialog.news_type, GlassComboBox)
+        dialog._open_card("roles")
+        QApplication.processEvents()
+        rows = [
+            {"roleName": "今汐", "level": 90, "starLevel": 5, "attributeName": "衍射", "weaponTypeName": "迅刀", "chainUnlockNum": 2, "breach": 6},
+            {"roleName": "漂泊者", "level": 100, "starLevel": 5, "attributeName": "衍射", "weaponTypeName": "迅刀", "chainUnlockNum": 6, "breach": 5},
+            {"roleName": "安可", "level": 9, "starLevel": 4, "attributeName": "热熔", "weaponTypeName": "音感仪", "chainUnlockNum": 0, "breach": 4},
+        ]
+        star5 = dialog._populate_role_table(rows)
+        assert star5 == 2
+        assert dialog.role_table.rowHeight(0) == 62
+        # 默认按等级数值降序：100 > 90 > 9
+        assert [dialog.role_table.item(r, 0).text() for r in range(3)] == ["漂泊者", "今汐", "安可"]
+        assert not dialog.role_table.item(0, 0).icon().isNull()
+        dialog.role_table.sortItems(5, __import__("PySide6.QtCore", fromlist=["Qt"]).Qt.SortOrder.DescendingOrder)
+        assert dialog.role_table.item(0, 0).text() == "漂泊者"
+        dialog.role_table.sortItems(1, __import__("PySide6.QtCore", fromlist=["Qt"]).Qt.SortOrder.AscendingOrder)
+        assert dialog.role_table.item(0, 0).text() == "安可"
+    finally:
+        dialog.close()
+
+
+def test_news_click_opens_url(tmp_path, monkeypatch):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import Qt, QUrl
+    from PySide6.QtWidgets import QApplication, QTableWidgetItem
+
+    QApplication.instance() or QApplication([])
+    monkeypatch.setenv("WUWA_SWITCH_HOME", str(tmp_path))
+    from wuwa_switch.ui import toolbox_dialog as td
+
+    opened = []
+    monkeypatch.setattr(td.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
+    dialog = td.ToolboxDialog(None)
+    try:
+        dialog._open_card("news")
+        dialog.news_table.setRowCount(1)
+        item = QTableWidgetItem("活动标题")
+        item.setData(Qt.ItemDataRole.UserRole, "https://www.kurobbs.com/mc/post/123")
+        dialog.news_table.setItem(0, 0, item)
+        dialog.news_table.setItem(0, 1, QTableWidgetItem("2026-12-29"))
+        dialog._open_news_row(0, 0)
+        assert opened == ["https://www.kurobbs.com/mc/post/123"]
+    finally:
+        dialog.close()
+
+
+def test_tower_report_panel_renders_sections_and_clears_placeholder(tmp_path):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication, QFrame, QLabel
+
+    QApplication.instance() or QApplication([])
+    from wuwa_switch.ui.toolbox_dialog import TowerReportPanel
+
+    panel = TowerReportPanel()
+    tower = {"isUnlock": True, "seasonEndTime": 2 * 86400000, "difficultyList": [
+        {"difficulty": 3, "difficultyName": "深境区", "towerAreaList": [
+            {"areaName": "残响之塔", "star": 12, "maxStar": 12, "floorList": [{"floor": 1, "star": 3}]},
+        ]},
+    ]}
+    new_tower = {"isUnlock": True, "endTime": 5 * 86400000,
+                 "modeDetails": [{"modeId": 0, "score": 5500, "passBoss": 2, "bossCount": 2,
+                                  "teams": [{"round": 1, "score": 5500, "passBoss": 2, "bossCount": 2}]}]}
+    slash = {"seasonEndTime": 9 * 86400000, "difficultyList": [
+        {"difficulty": 1, "allScore": 3000, "maxScore": 5000,
+         "challengeList": [{"challengeId": 1, "challengeName": "海隙", "score": 3000, "rank": "S",
+                            "halfList": [{"score": 1500}, {"score": 1500}]}]},
+    ]}
+    hologram = {"challengeList": [{"sort": 130, "country": {"countryName": "演武"},
+                                   "indexList": [{"bossId": 1, "bossName": "无冠者", "difficulty": 6, "sort": 10}]}]}
+    explore = {"exploreList": [{"country": {"countryName": "今州"}, "countryProgress": "45.2",
+                               "areaInfoList": [{"areaName": "今州城", "areaProgress": 88.5,
+                                                 "itemList": [{"name": "奇藏", "progress": 70}]}]}]}
+    history = [{"mode": "逆境深塔", "endAt": 1800000000, "summary": "12 / 12 ★", "updated": "2026-12-29 18:00"}]
+    panel.set_data(tower, new_tower, slash, hologram, explore, errors=(), warning="", history=history)
+    assert panel.has_report()
+    texts = [lbl.text() for lbl in panel.findChildren(QLabel)]
+    assert "逆境深塔" in texts and "终焉矩阵" in texts and "再生海域（海墟）" in texts
+    assert "全息战略" in texts and "地图探索度" in texts and "往期记录" in texts
+    assert not any("点击「获取深塔海墟数据」" in t for t in texts)
+    assert len([f for f in panel.findChildren(QFrame) if f.objectName() == "towerSection"]) == 6
+    panel.show_error("测试失败")
+    assert not panel.has_report()
+    assert any("获取失败：测试失败" in lbl.text() for lbl in panel.findChildren(QLabel))
