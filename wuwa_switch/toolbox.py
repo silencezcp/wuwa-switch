@@ -11,8 +11,15 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -26,7 +33,10 @@ PLAYTIME_FILE = "playtime.json"
 KURO_ACCOUNTS_FILE = "kuro-accounts.json"
 
 KURO_BASE = "https://api.kurobbs.com"
+KURO_WEB_LOGIN_URL = "https://www.kurobbs.com/mc"
 PARAM_SERVER_ID = "76402e5b20be2c39f095a152090afddc"
+KURO_MOBILE_RE = re.compile(r"^1[3-9]\d{9}$")
+KURO_CODE_RE = re.compile(r"^\d{4,8}$")
 WEBVIEW_UA = (
     "Mozilla/5.0 (Linux; Android 9; 2509FPN0BC Build/PQ3B.190801.07131748; wv) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 "
@@ -44,6 +54,10 @@ class ToolboxException(Exception):
 
 class KuroException(ToolboxException):
     pass
+
+
+class KuroCaptchaRequired(KuroException):
+    """短信登录触发库街区官方人机验证时抛出，可改用网页验证码登录。"""
 
 
 def default_app_root() -> str:
@@ -409,7 +423,7 @@ def _post_json(url: str, headers: dict, body_pairs, timeout: float = 20.0) -> di
 def _device_headers(account: dict | None) -> dict:
     headers = {
         "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-        "source": "android",
+        "source": (account or {}).get("source") or "android",
         "devCode": (account or {}).get("deviceId") or "",
         "version": "3.1.2",
         "versionCode": "30102",
@@ -449,24 +463,29 @@ class KuroStore:
     def find(self, account_id: str) -> dict | None:
         return next((a for a in self.accounts if a.get("id") == account_id), None)
 
-    def add(self, token: str, label: str = "") -> dict:
+    def add(self, token: str, label: str = "", source: str = "android", device_id: str = "") -> dict:
         token = (token or "").strip()
         if not token:
-            raise KuroException("请填写库街区 token")
+            raise KuroException("登录状态无效，请重新登录")
         account_id = self.token_id(token)
         account = self.find(account_id)
         if account is None:
             account = {
                 "id": account_id,
                 "token": token,
-                "deviceId": uuid.uuid4().hex,
+                "deviceId": device_id or uuid.uuid4().hex,
                 "label": (label or "").strip(),
                 "userId": "",
                 "roles": [],
+                "source": source or "android",
             }
             self.accounts.append(account)
-        elif label.strip():
-            account["label"] = label.strip()
+        else:
+            if label.strip():
+                account["label"] = label.strip()
+            if device_id:
+                account["deviceId"] = device_id
+            account["source"] = source or account.get("source") or "android"
         return account
 
     def remove(self, account_id: str) -> None:
@@ -486,6 +505,122 @@ def kuro_fetch_roles(account: dict) -> list[dict]:
     if not roles:
         raise KuroException("该 token 下没有找到鸣潮角色")
     return roles
+
+
+def _login_headers(device_id: str) -> dict:
+    """发码 / 短信登录共用的 Android 客户端风格请求头。"""
+    return {
+        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+        "osVersion": "Android",
+        "devCode": device_id,
+        "distinct_id": uuid.uuid4().hex,
+        "countryCode": "CN",
+        "model": "23127PN0CC",
+        "source": "android",
+        "lang": "zh-Hans",
+        "version": "3.1.2",
+        "versionCode": "30102",
+        "channelId": "2",
+        "User-Agent": "okhttp/3.11.0",
+    }
+
+
+def _validate_mobile(mobile: str) -> str:
+    mobile = (mobile or "").strip()
+    if not KURO_MOBILE_RE.match(mobile):
+        raise KuroException("请输入正确的 11 位手机号")
+    return mobile
+
+
+def kuro_send_sms_code(mobile: str, device_id: str) -> str:
+    """向手机号发送库街区官方登录验证码；触发人机验证时抛出 KuroCaptchaRequired。"""
+    mobile = _validate_mobile(mobile)
+    device_id = (device_id or "").strip() or uuid.uuid4().hex
+    try:
+        env = _post_json(
+            KURO_BASE + "/user/getSmsCode",
+            _login_headers(device_id),
+            [("mobile", mobile)],
+        )
+    except KuroException as exc:
+        text = str(exc)
+        if "极验" in text or "风控" in text or "人机" in text:
+            raise KuroCaptchaRequired("官方要求完成人机验证，请改用网页验证码登录") from exc
+        raise
+    data = env.get("data") if isinstance(env.get("data"), dict) else {}
+    if str(env.get("code")) == "200" and data.get("geeTest"):
+        raise KuroCaptchaRequired("官方要求完成人机验证，请改用网页验证码登录")
+    if str(env.get("code")) != "200":
+        message = str(env.get("msg") or "发送验证码失败（code={}）".format(env.get("code")))
+        if any(word in message for word in ("人机", "极验", "风控")):
+            raise KuroCaptchaRequired(message)
+        raise KuroException("发送验证码失败：" + message)
+    return str(env.get("msg") or "验证码已发送")
+
+
+def kuro_login_sms(mobile: str, code: str, device_id: str) -> dict:
+    """手机号 + 短信验证码换取登录态（android 来源）。"""
+    mobile = _validate_mobile(mobile)
+    code = (code or "").strip()
+    if not KURO_CODE_RE.match(code):
+        raise KuroException("请输入短信里的数字验证码")
+    device_id = (device_id or "").strip() or uuid.uuid4().hex
+    try:
+        env = _post_json(
+            KURO_BASE + "/user/sdkLogin",
+            _login_headers(device_id),
+            [("mobile", mobile), ("code", code), ("devCode", device_id), ("gameList", "")],
+        )
+    except KuroException as exc:
+        if "极验" in str(exc) or "风控" in str(exc):
+            raise KuroCaptchaRequired("官方要求完成人机验证，请改用网页验证码登录") from exc
+        raise
+    if str(env.get("code")) != "200":
+        raise KuroException("登录失败：" + str(env.get("msg") or "验证码错误或已过期（code={}）".format(env.get("code"))))
+    data = env.get("data") if isinstance(env.get("data"), dict) else {}
+    token = str(data.get("token") or data.get("accessToken") or env.get("token") or "")
+    if not token:
+        raise KuroException("登录接口未返回登录态，请稍后重试")
+    return {"token": token, "userId": str(data.get("userId") or "")}
+
+
+def kuro_login_complete(store: KuroStore, token: str, source: str = "android",
+                        device_id: str = "", label: str = "") -> dict:
+    """登录拿到 token 后校验角色并写入本机账号列表（同账号重复登录会更新原记录）。"""
+    token = (token or "").strip()
+    if not token:
+        raise KuroException("登录状态无效，请重新登录")
+    source = source or "android"
+    device_id = (device_id or "").strip() or uuid.uuid4().hex
+    label = (label or "").strip()
+    probe = {
+        "id": KuroStore.token_id(token),
+        "token": token,
+        "deviceId": device_id,
+        "label": label,
+        "source": source,
+    }
+    roles = kuro_fetch_roles(probe)
+    user_id = str(roles[0].get("userId") or "")
+    existing = store.find(probe["id"])
+    if existing is None and user_id:
+        existing = next((a for a in store.accounts if str(a.get("userId") or "") == user_id), None)
+    if existing is None:
+        account = store.add(token, label, source=source, device_id=device_id)
+    else:
+        existing["token"] = token
+        existing["deviceId"] = device_id
+        existing["source"] = source
+        if label:
+            existing["label"] = label
+        account = existing
+    account["roles"] = roles
+    account["userId"] = user_id or str(account.get("userId") or "")
+    if not account.get("label"):
+        names = [str(r.get("roleName") or "") for r in roles if r.get("roleName")]
+        account["label"] = "/".join(names[:2]) if names else "库街区账号"
+    store.save()
+    return account
 
 
 def kuro_refresh_account(store: KuroStore, account: dict) -> dict:
@@ -533,6 +668,321 @@ def kuro_sign_account(account: dict, log=None) -> list[str]:
     return results
 
 
+# --------------------------------------------------------------------------- 库街区官方网页验证码登录
+_EDGE_RELATIVE_PATHS = (
+    r"Microsoft\Edge\Application\msedge.exe",
+)
+_JS_LOGIN_STATE = (
+    "(()=>{try{return JSON.stringify({t:localStorage.getItem('auth_token')||'',"
+    "a:localStorage.getItem('auth')||'',d:localStorage.getItem('dc')||''});}"
+    "catch(e){return '';}})()"
+)
+_JS_OPEN_LOGIN = (
+    "(()=>{try{if(document.querySelector('input[placeholder*=\"手机\"]'))return 'dialog';"
+    "const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim().includes('立即登录'));"
+    "if(b){b.click();return 'clicked';}return 'waiting';}catch(e){return 'waiting';}})()"
+)
+
+
+def _browser_in_application_dir(app_dir: str, exe_name: str) -> str | None:
+    """兼容 Chromium 浏览器安装在 Application\\<版本>\\<exe> 的情况。"""
+    direct = os.path.join(app_dir, exe_name)
+    if os.path.isfile(direct):
+        return direct
+    if not os.path.isdir(app_dir):
+        return None
+    versioned = []
+    try:
+        names = os.listdir(app_dir)
+    except OSError:
+        names = []
+    for name in names:
+        candidate = os.path.join(app_dir, name, exe_name)
+        if not os.path.isfile(candidate):
+            continue
+        parts = tuple(int(p) for p in name.split(".") if p.isdigit())
+        versioned.append((parts, candidate))
+    if not versioned:
+        return None
+    versioned.sort(key=lambda item: item[0])
+    return versioned[-1][1]
+
+
+def find_login_browser() -> str | None:
+    """查找可用于官方网页登录的 Chromium 浏览器（Edge / Chrome）。"""
+    roots = (
+        ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"),
+        ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"),
+    )
+    for env_names, folder, exe_name in (
+        (roots[0], ("Microsoft", "Edge", "Application"), "msedge.exe"),
+        (roots[1], ("Google", "Chrome", "Application"), "chrome.exe"),
+    ):
+        for env_name in env_names:
+            base = os.environ.get(env_name)
+            if not base:
+                continue
+            found = _browser_in_application_dir(os.path.join(base, *folder), exe_name)
+            if found:
+                return found
+    for command in ("msedge", "chrome"):
+        found = shutil.which(command)
+        if found:
+            return found
+    return None
+
+
+def extract_kuro_web_auth(auth_token: str = "", auth_json: str = "", dev_code: str = "") -> dict | None:
+    """从库街区网页 localStorage 的 auth_token / auth / dc 中提取登录态。"""
+    token = (auth_token or "").strip()
+    info: dict = {}
+    if auth_json:
+        try:
+            parsed = json.loads(auth_json)
+            if isinstance(parsed, dict):
+                info = parsed
+        except ValueError:
+            info = {}
+    if not token:
+        token = str(info.get("token") or info.get("accessToken") or "").strip()
+    if not token:
+        return None
+    return {
+        "token": token,
+        "userId": str(info.get("userId") or ""),
+        "deviceId": (dev_code or "").strip() or uuid.uuid4().hex,
+    }
+
+
+class _CdpWebSocket:
+    """最小化 Chrome DevTools Protocol WebSocket 客户端（仅标准库）。"""
+
+    def __init__(self, url: str, timeout: float = 10.0):
+        parsed = urllib.parse.urlsplit(url)
+        self.sock = socket.create_connection((parsed.hostname, parsed.port), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        path = parsed.path + ("?" + parsed.query if parsed.query else "")
+        request = (
+            "GET {} HTTP/1.1\r\nHost: {}:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:{}\r\n\r\n"
+        ).format(path, parsed.hostname, parsed.port, key, parsed.port)
+        self.sock.sendall(request.encode("ascii"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise KuroException("无法连接登录窗口调试通道")
+            buf += chunk
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise KuroException("无法连接登录窗口调试通道")
+        self._buf = rest
+        self._next_id = 0
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def _exact(self, size: int) -> bytes:
+        while len(self._buf) < size:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise KuroException("登录窗口已关闭")
+            self._buf += chunk
+        out, self._buf = self._buf[:size], self._buf[size:]
+        return out
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        size = len(payload)
+        if size < 126:
+            header.append(0x80 | size)
+        elif size < 65536:
+            header.append(0x80 | 126)
+            header += struct.pack(">H", size)
+        else:
+            header.append(0x80 | 127)
+            header += struct.pack(">Q", size)
+        mask = os.urandom(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + mask + masked)
+
+    def _recv_message(self) -> str:
+        chunks: list[bytes] = []
+        while True:
+            b1, b2 = self._exact(2)
+            opcode = b1 & 0x0F
+            size = b2 & 0x7F
+            if size == 126:
+                size = struct.unpack(">H", self._exact(2))[0]
+            elif size == 127:
+                size = struct.unpack(">Q", self._exact(8))[0]
+            mask = self._exact(4) if b2 & 0x80 else None
+            payload = self._exact(size)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if opcode == 0x9:
+                self._send_frame(0xA, payload)
+                continue
+            if opcode == 0x8:
+                raise KuroException("登录窗口已关闭")
+            if opcode == 0xA:
+                continue
+            chunks.append(payload)
+            if b1 & 0x80:
+                return b"".join(chunks).decode("utf-8", "replace")
+
+    def call(self, method: str, params: dict | None = None, timeout: float = 15.0) -> dict:
+        self.sock.settimeout(timeout)
+        self._next_id += 1
+        message_id = self._next_id
+        self._send_frame(0x1, json.dumps({"id": message_id, "method": method, "params": params or {}}).encode("utf-8"))
+        while True:
+            try:
+                message = json.loads(self._recv_message())
+            except socket.timeout as exc:
+                raise KuroException("登录窗口响应超时") from exc
+            if message.get("id") != message_id:
+                continue
+            if message.get("error"):
+                raise KuroException("登录窗口通信失败：" + str(message["error"].get("message") or message["error"]))
+            return message
+
+    def evaluate(self, expression: str):
+        reply = self.call("Runtime.evaluate", {"expression": expression, "returnByValue": True})
+        result = reply.get("result") or {}
+        if result.get("exceptionDetails"):
+            return None
+        return (result.get("result") or {}).get("value")
+
+
+def _cdp_json(port: int, path: str, timeout: float = 2.0):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        raw = resp.read()
+    finally:
+        conn.close()
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
+def _kill_edge_profile(profile_dir: str, pid: int) -> None:
+    needle = profile_dir.lower()
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                cmdline = " ".join(proc.info.get("cmdline") or [])
+            except Exception:
+                continue
+            if needle in cmdline.lower():
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        if pid:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except Exception:
+        pass
+
+
+def kuro_web_login(timeout: float = 300.0, poll_interval: float = 0.7,
+                   cancel_event: threading.Event | None = None) -> dict:
+    """打开库街区官方网页（Edge / Chrome 应用窗口），由用户完成手机验证码登录，自动读取登录态。
+
+    返回 {"token", "userId", "deviceId"}；token 来源为 h5，后续请求需带 source=h5。
+    """
+    browser = find_login_browser()
+    if not browser:
+        raise KuroException("未找到 Microsoft Edge 或 Google Chrome，无法打开官方登录页")
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    profile_dir = tempfile.mkdtemp(prefix="wuwa-kuro-login-")
+    args = [
+        browser,
+        "--app=" + KURO_WEB_LOGIN_URL,
+        "--remote-debugging-port={}".format(port),
+        "--remote-allow-origins=*",
+        "--user-data-dir=" + profile_dir,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-sync",
+        "--disable-extensions",
+        "--disable-features=msEdgeFirstRunExperience,msEdgeSyncConfirmation,msEdgeSignin,msImplicitSignin",
+        "--window-size=1100,780",
+    ]
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + max(30.0, float(timeout))
+    ws: _CdpWebSocket | None = None
+    try:
+        target = None
+        start = time.monotonic()
+        while time.monotonic() - start < 25.0:
+            if cancel_event is not None and cancel_event.is_set():
+                raise KuroException("已取消登录")
+            try:
+                targets = _cdp_json(port, "/json/list")
+            except Exception:
+                if time.monotonic() - start > 10.0:
+                    break
+                time.sleep(0.25)
+                continue
+            pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+            target = next((t for t in pages if "kurobbs.com" in (t.get("url") or "")), None)
+            if target is None and pages:
+                target = pages[0]
+            if target is not None:
+                break
+            time.sleep(0.25)
+        if target is None:
+            raise KuroException("未能打开库街区官方登录页")
+        ws = _CdpWebSocket(target["webSocketDebuggerUrl"])
+        while time.monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise KuroException("已取消登录")
+            try:
+                raw_state = ws.evaluate(_JS_LOGIN_STATE)
+                if raw_state:
+                    try:
+                        state = json.loads(raw_state)
+                    except ValueError:
+                        state = {}
+                    if isinstance(state, dict):
+                        auth = extract_kuro_web_auth(state.get("t") or "", state.get("a") or "", state.get("d") or "")
+                        if auth is not None:
+                            return auth
+                ws.evaluate(_JS_OPEN_LOGIN)
+            except KuroException as exc:
+                if "登录窗口已关闭" in str(exc):
+                    raise
+                raise KuroException("官方登录页连接中断，请重试") from exc
+            time.sleep(poll_interval)
+        raise KuroException("等待登录超时，请重新尝试")
+    finally:
+        if ws is not None:
+            try:
+                ws.call("Browser.close", timeout=1.5)
+            except Exception:
+                pass
+            ws.close()
+        _kill_edge_profile(profile_dir, proc.pid)
+        for _ in range(10):
+            shutil.rmtree(profile_dir, ignore_errors=True)
+            if not os.path.exists(profile_dir):
+                break
+            time.sleep(0.15)
+
+
 # --------------------------------------------------------------------------- 数据中心（角色/深塔/海墟）
 class KujiequClient:
     """库街区数据中心接口客户端（角色养成 / 深塔 / 海墟 / 全息 / 地图探索）。"""
@@ -549,7 +999,7 @@ class KujiequClient:
             "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
             "devCode": WEBVIEW_UA,
             "did": self.account.get("deviceId") or "",
-            "source": "android",
+            "source": self.account.get("source") or "android",
             "token": self.account.get("token") or "",
             "Connection": "keep-alive",
         }

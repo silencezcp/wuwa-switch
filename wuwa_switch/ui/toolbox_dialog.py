@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import time
+import uuid
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPen
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
 from ..core import ManagerOptions
 from ..region import Region
 from ..toolbox import (
+    KURO_MOBILE_RE,
     KujiequClient,
     KuroStore,
     PlayTimeTracker,
@@ -41,13 +43,18 @@ from ..toolbox import (
     detect_upscalers,
     fetch_official_events,
     format_tower_report,
+    kuro_login_complete,
+    kuro_login_sms,
     kuro_refresh_account,
+    kuro_send_sms_code,
     kuro_sign_account,
+    kuro_web_login,
     save_tower_history,
 )
 
 _QSS = """
 QDialog#toolbox { background: transparent; }
+QDialog#kuroLogin { background-color: #101a2c; }
 QLabel { color: #dce6f5; background: transparent; }
 QLabel#title { color: #f4f8ff; font-size: 20px; font-weight: bold; }
 QLabel#caption { color: #93a8c7; font-size: 12px; }
@@ -92,7 +99,7 @@ CARD_DEFS = [
     ("download", "下载设置", "并发文件数、下载限速、当前下载任务暂停 / 继续", "下载"),
     ("playtime", "游玩统计", "今日 / 近 7 天 / 累计时长、7×24 时段热力格、时段偏好与最近游玩记录", ""),
     ("account", "国服实时账号", "官方启动器实时数据：结晶波片 / 结晶单质 / 活跃度 / 先约电台，带恢复倒计时", "国服"),
-    ("sign", "库街区签到", "添加库街区 token、鸣潮角色一键签到、每日 8:00 自动签到", "国服"),
+    ("sign", "库街区签到", "手机验证码 / 官方网页验证码登录、鸣潮角色一键签到、每日 8:00 自动签到", "国服"),
     ("roles", "角色数据", "库街区数据中心同步角色等级、星级、属性、武器、共鸣链与突破", "国服"),
     ("tower", "深塔海墟", "逆境深塔 / 终焉矩阵 / 再生海域 / 全息战略 / 地图探索度与往期记录", "国服"),
     ("news", "活动资讯", "库街区官方活动 / 资讯 / 公告，双击在浏览器打开", "国服"),
@@ -256,6 +263,185 @@ class _Heatmap(QWidget):
         p.end()
 
 
+class KuroLoginDialog(QDialog):
+    """库街区手机验证码登录对话框（短信验证码换取本机登录态）。"""
+
+    logged_in = Signal(object)
+    use_web = Signal()
+
+    def __init__(self, app_root: str, label: str = "", parent=None):
+        super().__init__(parent)
+        self.app_root = app_root
+        self._label = (label or "").strip()
+        self._device_id = uuid.uuid4().hex
+        self._countdown = 0
+        self._running = False
+        self._tasks: set[_Task] = set()
+        self.setObjectName("kuroLogin")
+        self.setWindowTitle("库街区 · 手机验证码登录")
+        self.setModal(True)
+        self.setMinimumWidth(470)
+        self.setStyleSheet(_QSS)
+        self.setFont(QFont("Microsoft YaHei UI", 10))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(10)
+        title = QLabel("库街区手机验证码登录")
+        title.setObjectName("title")
+        layout.addWidget(title)
+        tip = QLabel("验证码由库街区官方短信发送；不会保存手机号、验证码或密码。库街区为单设备登录，登录后手机 App 可能需要重新登录。")
+        tip.setObjectName("caption")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        phone_row = QHBoxLayout()
+        self.mobile_edit = QLineEdit()
+        self.mobile_edit.setPlaceholderText("请输入 11 位手机号")
+        self.mobile_edit.setMaxLength(11)
+        phone_row.addWidget(self.mobile_edit, 1)
+        self.send_btn = QPushButton("获取验证码")
+        self.send_btn.clicked.connect(self._send_code)
+        phone_row.addWidget(self.send_btn)
+        layout.addLayout(phone_row)
+
+        self.code_edit = QLineEdit()
+        self.code_edit.setPlaceholderText("请输入短信验证码")
+        self.code_edit.setMaxLength(8)
+        layout.addWidget(self.code_edit)
+
+        self.status_label = QLabel("")
+        self.status_label.setObjectName("caption")
+        self.status_label.setWordWrap(True)
+        self.status_label.setMinimumHeight(34)
+        layout.addWidget(self.status_label)
+
+        self.login_btn = QPushButton("登录")
+        self.login_btn.clicked.connect(self._login)
+        layout.addWidget(self.login_btn)
+        self.web_btn = QPushButton("短信收不到 / 需要人机验证？改用官方网页验证码登录")
+        self.web_btn.clicked.connect(self._choose_web)
+        layout.addWidget(self.web_btn)
+
+        self._countdown_timer = QTimer(self)
+        self._countdown_timer.setInterval(1000)
+        self._countdown_timer.timeout.connect(self._tick_countdown)
+
+    def _set_running(self, running: bool) -> None:
+        self._running = running
+        self.mobile_edit.setEnabled(not running)
+        self.code_edit.setEnabled(not running)
+        self.login_btn.setEnabled(not running)
+        self.web_btn.setEnabled(not running)
+        self.send_btn.setEnabled(not running and self._countdown <= 0)
+
+    def _start_countdown(self) -> None:
+        self._countdown = 60
+        self.send_btn.setEnabled(False)
+        self.send_btn.setText("重新获取（60s）")
+        self._countdown_timer.start()
+
+    def _tick_countdown(self) -> None:
+        self._countdown = max(0, self._countdown - 1)
+        if self._countdown <= 0:
+            self._countdown_timer.stop()
+            self.send_btn.setText("获取验证码")
+            self.send_btn.setEnabled(not self._running)
+        else:
+            self.send_btn.setText("重新获取（{}s）".format(self._countdown))
+
+    def _run_task(self, fn, on_ok, on_fail) -> None:
+        task = _Task(fn)
+        self._tasks.add(task)
+        _ACTIVE_TASKS.add(task)
+
+        def cleanup():
+            self._tasks.discard(task)
+            _ACTIVE_TASKS.discard(task)
+
+        def handle_ok(result):
+            cleanup()
+            on_ok(result)
+
+        def handle_fail(message):
+            cleanup()
+            on_fail(message)
+
+        task.ok.connect(handle_ok)
+        task.fail.connect(handle_fail)
+        task.finished.connect(task.deleteLater)
+        task.start()
+
+    def _send_code(self) -> None:
+        if self._running or self._countdown > 0:
+            return
+        mobile = self.mobile_edit.text().strip()
+        if not KURO_MOBILE_RE.match(mobile):
+            self.status_label.setText("请输入正确的 11 位手机号")
+            return
+        self._set_running(True)
+        self.status_label.setText("正在发送验证码...")
+
+        def work():
+            return kuro_send_sms_code(mobile, self._device_id)
+
+        def done(message):
+            self._set_running(False)
+            self._start_countdown()
+            self.status_label.setText("验证码已发送到 {}，请查看短信。".format(mobile[:3] + "****" + mobile[-4:]))
+            self.code_edit.setFocus()
+
+        def fail(message):
+            self._set_running(False)
+            if "人机验证" in message:
+                self.status_label.setText("官方要求完成人机验证，请点击下方「改用官方网页验证码登录」。")
+            else:
+                self.status_label.setText(message)
+
+        self._run_task(work, done, fail)
+
+    def _login(self) -> None:
+        if self._running:
+            return
+        mobile = self.mobile_edit.text().strip()
+        code = self.code_edit.text().strip()
+        if not KURO_MOBILE_RE.match(mobile):
+            self.status_label.setText("请输入正确的 11 位手机号")
+            return
+        if not code.isdigit() or not (4 <= len(code) <= 8):
+            self.status_label.setText("请输入短信里的数字验证码")
+            return
+        self._set_running(True)
+        self.status_label.setText("正在登录...")
+        label = self._label
+        device_id = self._device_id
+
+        def work():
+            result = kuro_login_sms(mobile, code, device_id)
+            store = KuroStore(self.app_root)
+            return kuro_login_complete(store, result["token"], source="android", device_id=device_id, label=label)
+
+        def done(account):
+            self._set_running(False)
+            self.logged_in.emit(account)
+            self.accept()
+
+        def fail(message):
+            self._set_running(False)
+            if "人机验证" in message:
+                self.status_label.setText("官方要求完成人机验证，请点击下方「改用官方网页验证码登录」。")
+            else:
+                self.status_label.setText(message)
+
+        self._run_task(work, done, fail)
+
+    def _choose_web(self) -> None:
+        if self._running:
+            return
+        self.use_web.emit()
+        self.reject()
+
+
 class ToolboxDialog(QDialog):
     def __init__(self, manager=None, parent=None):
         super().__init__(parent)
@@ -389,7 +575,7 @@ class ToolboxDialog(QDialog):
 
         count = len(self.store.accounts)
         self._cards["sign"].set_status("已添加 {} 个账号 · 自动签到{}".format(count, "开" if self.settings.auto_sign_enabled else "关"))
-        self._cards["roles"].set_status("点击同步角色数据" if count else "需要先添加库街区 token")
+        self._cards["roles"].set_status("点击同步角色数据" if count else "需要先登录库街区账号")
         self._cards["tower"].set_status("点击获取深塔 / 海墟数据")
         self._cards["news"].set_status("官方接口 · 免登录")
 
@@ -998,23 +1184,24 @@ class ToolboxDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         card, box = self._card()
-        box.addWidget(self._section("库街区账号（国服 · token 仅保存在本机）"))
-        box.addWidget(self._caption("在库街区 App / 网页登录后复制请求头里的 token 粘贴到下方即可；无需密码，也不会保存账号密码。"))
+        box.addWidget(self._section("库街区账号（国服 · 手机验证码登录）"))
+        box.addWidget(self._caption("使用库街区官方手机验证码登录，无需填写 token；验证码由官方短信发送，登录态仅保存在本机，不保存手机号、验证码或密码。库街区为单设备登录，登录后手机 App 可能需要重新登录。"))
         row = QHBoxLayout()
-        self.token_edit = QLineEdit()
-        self.token_edit.setPlaceholderText("粘贴库街区 token")
-        self.token_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        row.addWidget(self.token_edit, 3)
         self.label_edit = QLineEdit()
         self.label_edit.setPlaceholderText("备注（可选，例如 主号）")
         row.addWidget(self.label_edit, 1)
-        self.add_btn = QPushButton("添加账号")
-        self.add_btn.clicked.connect(self._add_account)
-        row.addWidget(self.add_btn)
+        self.login_btn = QPushButton("短信验证码登录")
+        self.login_btn.setToolTip("输入手机号和官方短信验证码登录")
+        self.login_btn.clicked.connect(self._open_login_dialog)
+        row.addWidget(self.login_btn)
+        self.web_login_btn = QPushButton("网页验证码登录")
+        self.web_login_btn.setToolTip("通过库街区官方网页完成人机验证和手机验证码登录")
+        self.web_login_btn.clicked.connect(self._web_login)
+        row.addWidget(self.web_login_btn)
         box.addLayout(row)
 
         self.accounts_table = QTableWidget(0, 3)
-        self.accounts_table.setHorizontalHeaderLabels(["账号", "鸣潮角色", "Token"])
+        self.accounts_table.setHorizontalHeaderLabels(["账号", "鸣潮角色", "登录方式"])
         self.accounts_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.accounts_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.accounts_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
@@ -1052,12 +1239,14 @@ class ToolboxDialog(QDialog):
         log_box.addWidget(self._section("签到日志"))
         self.sign_log = QPlainTextEdit()
         self.sign_log.setReadOnly(True)
-        self.sign_log.setPlaceholderText("签到结果会显示在这里")
+        self.sign_log.setPlaceholderText("登录与签到结果会显示在这里")
         log_box.addWidget(self.sign_log)
         layout.addWidget(log_card, 1)
         self._reload_accounts_table()
         page.on_show = self._reload_accounts_table
         return page
+
+    _SOURCE_LABELS = {"android": "短信登录", "h5": "网页登录"}
 
     def _reload_accounts_table(self) -> None:
         self.store = KuroStore(self.app_root)
@@ -1069,9 +1258,12 @@ class ToolboxDialog(QDialog):
             for role in roles:
                 level = role.get("gameLevel") or ""
                 names.append("{}{}".format(role.get("roleName") or "?", " Lv." + str(level) if level else ""))
-            token = str(account.get("token") or "")
-            masked = token[:6] + "…" + token[-4:] if len(token) > 12 else "******"
-            values = [account.get("label") or account.get("id") or "", " / ".join(names) or "（未刷新）", masked]
+            source = str(account.get("source") or "")
+            values = [
+                account.get("label") or account.get("id") or "",
+                " / ".join(names) or "（未刷新）",
+                self._SOURCE_LABELS.get(source, "已登录"),
+            ]
             for col, value in enumerate(values):
                 self.accounts_table.setItem(row, col, QTableWidgetItem(value))
 
@@ -1081,44 +1273,53 @@ class ToolboxDialog(QDialog):
             return None
         return self.store.accounts[row]
 
-    def _add_account(self) -> None:
-        token = self.token_edit.text().strip()
+    def _open_login_dialog(self) -> None:
         label = self.label_edit.text().strip()
-        if not token:
-            self.sign_status.setText("请先粘贴库街区 token")
+        dialog = KuroLoginDialog(self.app_root, label, self)
+        dialog.logged_in.connect(self._on_login_done)
+        dialog.use_web.connect(self._web_login)
+        dialog.exec()
+
+    def _on_login_done(self, account: dict) -> None:
+        self.label_edit.clear()
+        self._reload_accounts_table()
+        count = len(account.get("roles") or [])
+        name = account.get("label") or "库街区账号"
+        self.sign_status.setText("登录成功：{}（{} 个角色）".format(name, count))
+        self.sign_log.appendPlainText("已登录库街区账号：{}（{} 个角色）".format(name, count))
+
+    def _web_login(self) -> None:
+        if getattr(self, "_web_login_running", False):
+            self.sign_status.setText("官方登录页已打开，请在弹出窗口完成手机验证码登录")
             return
-        import uuid as _uuid
-
-        from ..toolbox import KuroStore as _KS, kuro_fetch_roles
-
-        probe = {"id": _KS.token_id(token), "token": token, "deviceId": _uuid.uuid4().hex, "label": label}
-        existing = self.store.find(probe["id"])
-        if existing is not None and existing.get("deviceId"):
-            probe["deviceId"] = existing["deviceId"]
+        self._web_login_running = True
+        label = self.label_edit.text().strip()
+        self.sign_status.setText("正在打开库街区官方登录页，请在弹出窗口完成手机验证码登录...")
+        self.sign_log.appendPlainText("正在打开库街区官方登录页（完成手机验证码登录后会自动保存账号）...")
+        buttons = (self.login_btn, self.web_login_btn, self.refresh_roles_btn, self.sign_all_btn)
 
         def work():
-            return kuro_fetch_roles(probe)
+            auth = kuro_web_login()
+            store = KuroStore(self.app_root)
+            return kuro_login_complete(
+                store, auth["token"], source="h5", device_id=auth.get("deviceId") or "", label=label
+            )
 
-        def done(roles):
-            account = self.store.add(token, label)
-            account["deviceId"] = probe["deviceId"]
-            account["roles"] = roles
-            account["userId"] = str(roles[0].get("userId") or "")
-            if not account.get("label"):
-                names = [str(r.get("roleName") or "") for r in roles if r.get("roleName")]
-                account["label"] = "/".join(names[:2]) or "库街区账号"
-            self.store.save()
-            self.token_edit.clear()
+        def done(account):
+            self._web_login_running = False
             self.label_edit.clear()
             self._reload_accounts_table()
-            self.sign_status.setText("账号已添加，共 {} 个角色".format(len(roles)))
-            self.sign_log.appendPlainText("已添加账号：{}（{} 个角色）".format(account["label"], len(roles)))
+            count = len(account.get("roles") or [])
+            name = account.get("label") or "库街区账号"
+            self.sign_status.setText("网页登录成功：{}（{} 个角色）".format(name, count))
+            self.sign_log.appendPlainText("已通过官方网页登录库街区账号：{}（{} 个角色）".format(name, count))
 
         def fail(message):
-            self.sign_status.setText("添加失败：" + message)
-            self.sign_log.appendPlainText("添加账号失败：" + message)
+            self._web_login_running = False
+            self.sign_status.setText("网页登录失败：" + message)
+            self.sign_log.appendPlainText("网页验证码登录失败：" + message)
 
-        self._run_task(work, done, fail, (self.add_btn,))
+        self._run_task(work, done, fail, buttons)
 
     def _refresh_selected_account(self) -> None:
         account = self._selected_account()
@@ -1137,7 +1338,7 @@ class ToolboxDialog(QDialog):
         def fail(message):
             self.sign_status.setText("刷新失败：" + message)
 
-        self._run_task(work, done, fail, (self.refresh_roles_btn, self.add_btn))
+        self._run_task(work, done, fail, (self.refresh_roles_btn, self.login_btn, self.web_login_btn))
 
     def _remove_account(self) -> None:
         account = self._selected_account()
@@ -1176,7 +1377,7 @@ class ToolboxDialog(QDialog):
         def fail(message):
             self.sign_status.setText("签到失败：" + message)
 
-        self._run_task(work, done, fail, (self.sign_all_btn, self.add_btn))
+        self._run_task(work, done, fail, (self.sign_all_btn, self.login_btn, self.web_login_btn))
 
     def _toggle_auto_sign(self, checked: bool) -> None:
         self.settings.auto_sign_enabled = bool(checked)

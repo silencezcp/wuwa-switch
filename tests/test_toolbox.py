@@ -314,3 +314,345 @@ def test_toolbox_settings_new_fields_roundtrip(tmp_path):
     assert loaded.minimize_after_launch == "tray"
     assert loaded.restore_on_game_exit is False
     assert loaded.custom_launch_exe == "custom.exe"
+
+
+def test_kuro_sms_login_flow_and_account_dedup(tmp_path, monkeypatch):
+    from wuwa_switch import toolbox
+
+    calls = []
+
+    def fake_post(url, headers, body_pairs, timeout=20.0):
+        calls.append((url, dict(headers), dict(body_pairs)))
+        if url.endswith("/user/getSmsCode"):
+            assert headers.get("source") == "android"
+            assert headers.get("devCode") == "dev-40"
+            return {"code": 200, "msg": "短信已发送", "data": {}}
+        if url.endswith("/user/sdkLogin"):
+            body = dict(body_pairs)
+            assert body["mobile"] == "13800138000"
+            assert body["code"] == "123456"
+            assert body["devCode"] == "dev-40"
+            assert headers.get("devCode") == "dev-40"
+            return {"code": 200, "data": {"token": "tok-new", "userId": "77"}}
+        if url.endswith("/gamer/role/list"):
+            assert headers.get("token") in ("tok-new", "tok-new-2")
+            assert headers.get("source") == "android"
+            assert headers.get("devCode") in ("dev-40", "dev-41")
+            return {"code": 200, "data": [
+                {"userId": "77", "gameId": 3, "serverId": "s1", "roleId": "r1", "roleName": "今汐", "gameLevel": 90},
+            ]}
+        raise AssertionError(url)
+
+    monkeypatch.setattr(toolbox, "_post_json", fake_post)
+    assert "短信" in toolbox.kuro_send_sms_code("13800138000", "dev-40")
+    result = toolbox.kuro_login_sms("13800138000", "123456", "dev-40")
+    assert result == {"token": "tok-new", "userId": "77"}
+
+    store = toolbox.KuroStore(str(tmp_path))
+    account = toolbox.kuro_login_complete(store, "tok-new", source="android", device_id="dev-40", label="主号")
+    assert account["source"] == "android"
+    assert account["deviceId"] == "dev-40"
+    assert account["label"] == "主号"
+    assert account["userId"] == "77"
+    assert account["roles"][0]["roleName"] == "今汐"
+    assert (tmp_path / "kuro-accounts.json").exists()
+
+    # 同一库街区账号重新登录拿到新 token 时更新原记录，不产生重复账号
+    again = toolbox.kuro_login_complete(store, "tok-new-2", source="android", device_id="dev-41")
+    assert len(store.accounts) == 1
+    assert again["id"] == account["id"]
+    assert again["token"] == "tok-new-2"
+    assert again["label"] == "主号"
+    assert again["source"] == "android"
+
+    # 输入校验
+    with pytest.raises(toolbox.KuroException):
+        toolbox.kuro_send_sms_code("12345", "dev-40")
+    with pytest.raises(toolbox.KuroException):
+        toolbox.kuro_login_sms("13800138000", "abc", "dev-40")
+
+
+def test_kuro_send_sms_captcha_and_errors(monkeypatch):
+    from wuwa_switch import toolbox
+
+    monkeypatch.setattr(
+        toolbox, "_post_json",
+        lambda url, headers, body_pairs, timeout=20.0: {"code": 200, "data": {"geeTest": {"gt": "abc"}}},
+    )
+    with pytest.raises(toolbox.KuroCaptchaRequired):
+        toolbox.kuro_send_sms_code("13800138000", "dev")
+
+    def risk(url, headers, body_pairs, timeout=20.0):
+        raise toolbox.KuroException("触发库街区风控（极验验证），请稍后再试")
+
+    monkeypatch.setattr(toolbox, "_post_json", risk)
+    with pytest.raises(toolbox.KuroCaptchaRequired):
+        toolbox.kuro_send_sms_code("13800138000", "dev")
+
+    monkeypatch.setattr(
+        toolbox, "_post_json",
+        lambda url, headers, body_pairs, timeout=20.0: {"code": 500, "msg": "发送过于频繁"},
+    )
+    with pytest.raises(toolbox.KuroException) as info:
+        toolbox.kuro_send_sms_code("13800138000", "dev")
+    assert not isinstance(info.value, toolbox.KuroCaptchaRequired)
+    assert "过于频繁" in str(info.value)
+
+    monkeypatch.setattr(
+        toolbox, "_post_json",
+        lambda url, headers, body_pairs, timeout=20.0: {"code": 1001, "msg": "验证码错误"},
+    )
+    with pytest.raises(toolbox.KuroException) as info:
+        toolbox.kuro_login_sms("13800138000", "000000", "dev")
+    assert "验证码错误" in str(info.value)
+
+
+def test_kuro_source_headers_and_web_auth_extract(monkeypatch):
+    from wuwa_switch import toolbox
+
+    android = toolbox._device_headers({"token": "t", "deviceId": "d"})
+    h5 = toolbox._device_headers({"token": "t", "deviceId": "d", "source": "h5"})
+    assert android["source"] == "android" and h5["source"] == "h5"
+    assert h5["token"] == "t" and h5["devCode"] == "d"
+
+    client = toolbox.KujiequClient(
+        {"token": "t", "deviceId": "d", "source": "h5", "userId": "42"},
+        {"roleId": "r1", "userId": "42"},
+    )
+    assert client._token_headers()["source"] == "h5"
+    client_android = toolbox.KujiequClient({"token": "t", "deviceId": "d"}, {"roleId": "r1"})
+    assert client_android._token_headers()["source"] == "android"
+
+    auth = toolbox.extract_kuro_web_auth("tok-1", '{"token":"tok-1","userId":42}', "dc-1")
+    assert auth == {"token": "tok-1", "userId": "42", "deviceId": "dc-1"}
+    fallback = toolbox.extract_kuro_web_auth("", '{"token":"tok-2","userId":"7"}', "")
+    assert fallback["token"] == "tok-2" and fallback["userId"] == "7" and len(fallback["deviceId"]) >= 16
+    assert toolbox.extract_kuro_web_auth("", "", "") is None
+    generated = toolbox.extract_kuro_web_auth("tok-3", "", "")
+    assert generated["token"] == "tok-3" and generated["deviceId"]
+
+
+def test_kuro_login_dialog_validation_offscreen(tmp_path):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from wuwa_switch.ui.toolbox_dialog import KuroLoginDialog
+
+    dialog = KuroLoginDialog(str(tmp_path), "主号")
+    try:
+        assert "库街区" in dialog.windowTitle()
+        assert dialog.login_btn.text() == "登录"
+        assert "网页" in dialog.web_btn.text()
+        dialog.mobile_edit.setText("12345")
+        dialog._send_code()
+        assert "11 位手机号" in dialog.status_label.text()
+        assert not dialog._countdown_timer.isActive()
+        dialog.mobile_edit.setText("13800138000")
+        dialog.code_edit.setText("")
+        dialog._login()
+        assert "数字验证码" in dialog.status_label.text()
+    finally:
+        dialog.close()
+
+    dialog2 = KuroLoginDialog(str(tmp_path))
+    try:
+        events = []
+        dialog2.use_web.connect(lambda: events.append("web"))
+        dialog2._choose_web()
+        assert events == ["web"]
+    finally:
+        dialog2.close()
+
+
+def test_kuro_sms_login_flow_and_account_dedup(tmp_path, monkeypatch):
+    from wuwa_switch import toolbox
+
+    calls = []
+
+    def fake_post(url, headers, body_pairs, timeout=20.0):
+        calls.append((url, dict(headers), dict(body_pairs)))
+        if url.endswith("/user/getSmsCode"):
+            assert headers.get("source") == "android"
+            assert headers.get("devCode") == "dev-40"
+            return {"code": 200, "msg": "短信已发送", "data": {}}
+        if url.endswith("/user/sdkLogin"):
+            body = dict(body_pairs)
+            assert body["mobile"] == "13800138000"
+            assert body["code"] == "123456"
+            assert body["devCode"] == "dev-40"
+            assert headers.get("devCode") == "dev-40"
+            return {"code": 200, "data": {"token": "tok-new", "userId": "77"}}
+        if url.endswith("/gamer/role/list"):
+            assert headers.get("token") in ("tok-new", "tok-new-2")
+            assert headers.get("source") == "android"
+            assert headers.get("devCode") in ("dev-40", "dev-41")
+            return {"code": 200, "data": [
+                {"userId": "77", "gameId": 3, "serverId": "s1", "roleId": "r1", "roleName": "今汐", "gameLevel": 90},
+            ]}
+        raise AssertionError(url)
+
+    monkeypatch.setattr(toolbox, "_post_json", fake_post)
+    assert "短信" in toolbox.kuro_send_sms_code("13800138000", "dev-40")
+    result = toolbox.kuro_login_sms("13800138000", "123456", "dev-40")
+    assert result == {"token": "tok-new", "userId": "77"}
+
+    store = toolbox.KuroStore(str(tmp_path))
+    account = toolbox.kuro_login_complete(store, "tok-new", source="android", device_id="dev-40", label="主号")
+    assert account["source"] == "android"
+    assert account["deviceId"] == "dev-40"
+    assert account["label"] == "主号"
+    assert account["userId"] == "77"
+    assert account["roles"][0]["roleName"] == "今汐"
+    assert (tmp_path / "kuro-accounts.json").exists()
+
+    # 同一库街区账号重新登录拿到新 token 时更新原记录，不产生重复账号
+    again = toolbox.kuro_login_complete(store, "tok-new-2", source="android", device_id="dev-41")
+    assert len(store.accounts) == 1
+    assert again["id"] == account["id"]
+    assert again["token"] == "tok-new-2"
+    assert again["label"] == "主号"
+    assert again["source"] == "android"
+
+    # 输入校验
+    with pytest.raises(toolbox.KuroException):
+        toolbox.kuro_send_sms_code("12345", "dev-40")
+    with pytest.raises(toolbox.KuroException):
+        toolbox.kuro_login_sms("13800138000", "abc", "dev-40")
+
+
+def test_kuro_send_sms_captcha_and_errors(monkeypatch):
+    from wuwa_switch import toolbox
+
+    monkeypatch.setattr(
+        toolbox, "_post_json",
+        lambda url, headers, body_pairs, timeout=20.0: {"code": 200, "data": {"geeTest": {"gt": "abc"}}},
+    )
+    with pytest.raises(toolbox.KuroCaptchaRequired):
+        toolbox.kuro_send_sms_code("13800138000", "dev")
+
+    def risk(url, headers, body_pairs, timeout=20.0):
+        raise toolbox.KuroException("触发库街区风控（极验验证），请稍后再试")
+
+    monkeypatch.setattr(toolbox, "_post_json", risk)
+    with pytest.raises(toolbox.KuroCaptchaRequired):
+        toolbox.kuro_send_sms_code("13800138000", "dev")
+
+    monkeypatch.setattr(
+        toolbox, "_post_json",
+        lambda url, headers, body_pairs, timeout=20.0: {"code": 500, "msg": "发送过于频繁"},
+    )
+    with pytest.raises(toolbox.KuroException) as info:
+        toolbox.kuro_send_sms_code("13800138000", "dev")
+    assert not isinstance(info.value, toolbox.KuroCaptchaRequired)
+    assert "过于频繁" in str(info.value)
+
+    monkeypatch.setattr(
+        toolbox, "_post_json",
+        lambda url, headers, body_pairs, timeout=20.0: {"code": 1001, "msg": "验证码错误"},
+    )
+    with pytest.raises(toolbox.KuroException) as info:
+        toolbox.kuro_login_sms("13800138000", "000000", "dev")
+    assert "验证码错误" in str(info.value)
+
+
+def test_kuro_source_headers_and_web_auth_extract(monkeypatch):
+    from wuwa_switch import toolbox
+
+    android = toolbox._device_headers({"token": "t", "deviceId": "d"})
+    h5 = toolbox._device_headers({"token": "t", "deviceId": "d", "source": "h5"})
+    assert android["source"] == "android" and h5["source"] == "h5"
+    assert h5["token"] == "t" and h5["devCode"] == "d"
+
+    client = toolbox.KujiequClient(
+        {"token": "t", "deviceId": "d", "source": "h5", "userId": "42"},
+        {"roleId": "r1", "userId": "42"},
+    )
+    assert client._token_headers()["source"] == "h5"
+    client_android = toolbox.KujiequClient({"token": "t", "deviceId": "d"}, {"roleId": "r1"})
+    assert client_android._token_headers()["source"] == "android"
+
+    auth = toolbox.extract_kuro_web_auth("tok-1", '{"token":"tok-1","userId":42}', "dc-1")
+    assert auth == {"token": "tok-1", "userId": "42", "deviceId": "dc-1"}
+    fallback = toolbox.extract_kuro_web_auth("", '{"token":"tok-2","userId":"7"}', "")
+    assert fallback["token"] == "tok-2" and fallback["userId"] == "7" and len(fallback["deviceId"]) >= 16
+    assert toolbox.extract_kuro_web_auth("", "", "") is None
+    generated = toolbox.extract_kuro_web_auth("tok-3", "", "")
+    assert generated["token"] == "tok-3" and generated["deviceId"]
+
+
+def test_kuro_login_dialog_validation_offscreen(tmp_path):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from wuwa_switch.ui.toolbox_dialog import KuroLoginDialog
+
+    dialog = KuroLoginDialog(str(tmp_path), "主号")
+    try:
+        assert "库街区" in dialog.windowTitle()
+        assert dialog.login_btn.text() == "登录"
+        assert "网页" in dialog.web_btn.text()
+        dialog.mobile_edit.setText("12345")
+        dialog._send_code()
+        assert "11 位手机号" in dialog.status_label.text()
+        assert not dialog._countdown_timer.isActive()
+        dialog.mobile_edit.setText("13800138000")
+        dialog.code_edit.setText("")
+        dialog._login()
+        assert "数字验证码" in dialog.status_label.text()
+    finally:
+        dialog.close()
+
+    dialog2 = KuroLoginDialog(str(tmp_path))
+    try:
+        events = []
+        dialog2.use_web.connect(lambda: events.append("web"))
+        dialog2._choose_web()
+        assert events == ["web"]
+    finally:
+        dialog2.close()
+
+
+def test_browser_application_dir_versioned_lookup(tmp_path):
+    from wuwa_switch import toolbox
+
+    edge_app = tmp_path / "Microsoft" / "Edge" / "Application"
+    old = edge_app / "158.0.1.1"
+    new = edge_app / "159.0.4402.78"
+    old.mkdir(parents=True)
+    new.mkdir(parents=True)
+    (old / "msedge.exe").write_bytes(b"old")
+    (new / "msedge.exe").write_bytes(b"new")
+    assert toolbox._browser_in_application_dir(str(edge_app), "msedge.exe") == str(new / "msedge.exe")
+
+    chrome_app = tmp_path / "Google" / "Chrome" / "Application"
+    chrome_app.mkdir(parents=True)
+    (chrome_app / "chrome.exe").write_bytes(b"chrome")
+    assert toolbox._browser_in_application_dir(str(chrome_app), "chrome.exe") == str(chrome_app / "chrome.exe")
+    assert toolbox._browser_in_application_dir(str(tmp_path / "missing"), "chrome.exe") is None
+
+
+def test_browser_application_dir_versioned_lookup(tmp_path):
+    from wuwa_switch import toolbox
+
+    edge_app = tmp_path / "Microsoft" / "Edge" / "Application"
+    old = edge_app / "158.0.1.1"
+    new = edge_app / "159.0.4402.78"
+    old.mkdir(parents=True)
+    new.mkdir(parents=True)
+    (old / "msedge.exe").write_bytes(b"old")
+    (new / "msedge.exe").write_bytes(b"new")
+    assert toolbox._browser_in_application_dir(str(edge_app), "msedge.exe") == str(new / "msedge.exe")
+
+    chrome_app = tmp_path / "Google" / "Chrome" / "Application"
+    chrome_app.mkdir(parents=True)
+    (chrome_app / "chrome.exe").write_bytes(b"chrome")
+    assert toolbox._browser_in_application_dir(str(chrome_app), "chrome.exe") == str(chrome_app / "chrome.exe")
+    assert toolbox._browser_in_application_dir(str(tmp_path / "missing"), "chrome.exe") is None
